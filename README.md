@@ -155,7 +155,7 @@ panel marks other zones and does not let you select them.
 * the last sync, counters by state, the target addresses, and whether each managed zone exists and can be written;
 * a table of every record with its zone, site, target address, current value and state;
 * **Preview**, which lists what the next sync would add, update or delete without writing anything,
-  and **Sync now**;
+  and **Sync now**. Starting a fresh sync from the preview rechecks current sites, settings and DNS;
 * for a **conflict**: **Take over** replaces the existing record, even when the
   global policy is *leave it*. If the existing record already points at the target address,
   it is adopted in place (the plugin adds its ownership tag, with no delete and re-add).

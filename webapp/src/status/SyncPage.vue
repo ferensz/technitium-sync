@@ -62,8 +62,11 @@ async function act(name: string, fn: () => Promise<StatusResponse>, success?: st
     const resp = await fn()
     apply(resp)
     const failed = resp.result.changes.filter(c => c.status === 'failed').length
+    const errors = resp.result.issues.filter(i => i.severity === 'error')
     if (failed)
       message.warning($gettext('%{count} change(s) failed, see the errors below.', { count: failed }))
+    else if (errors.length)
+      message.warning(errors[0]!.message)
     else if (success)
       message.success(success)
   }
@@ -93,7 +96,7 @@ async function openPreview() {
 }
 
 async function applyPreview() {
-  await act('sync', api.syncNow, $gettext('Changes applied'))
+  await act('sync', api.syncNow, $gettext('Sync finished'))
   previewOpen.value = false
 }
 

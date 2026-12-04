@@ -88,7 +88,10 @@ function rowKey(c: Change) {
       </template>
     </ATable>
     <p v-if="result?.settings?.dry_run" class="ts-note">
-      {{ $gettext('Dry run is on in the settings, so applying only plans the changes again.') }}
+      {{ $gettext('Dry run is on in the settings, so a sync only plans changes.') }}
+    </p>
+    <p v-else-if="changes.length" class="ts-note">
+      {{ $gettext('A fresh sync rechecks sites, settings, and DNS. Its changes may differ from this preview.') }}
     </p>
 
     <template #footer>
@@ -101,7 +104,7 @@ function rowKey(c: Change) {
         :loading="applying"
         @click="emit('apply')"
       >
-        {{ $gettext('Apply changes') }}
+        {{ $gettext('Run a fresh sync') }}
       </AButton>
     </template>
   </AModal>
