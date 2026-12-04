@@ -1,5 +1,9 @@
 # Technitium DNS Sync
 
+[![Nginx UI plugin](https://plugins.nginxui.com/badge/io.github.ferensz.technitium-sync/status.svg)](https://plugins.nginxui.com/plugins/io.github.ferensz.technitium-sync/)
+[![version](https://plugins.nginxui.com/badge/io.github.ferensz.technitium-sync/version.svg)](https://plugins.nginxui.com/plugins/io.github.ferensz.technitium-sync/)
+[![translations](https://plugins.nginxui.com/badge/io.github.ferensz.technitium-sync/translations.svg)](https://plugins.nginxui.com/plugins/io.github.ferensz.technitium-sync/)
+
 An [nginx-ui](https://github.com/0xJacky/nginx-ui) plugin that keeps a
 [Technitium DNS Server](https://technitium.com/dns/) in step with your sites.
 When a site is added, changed, enabled, disabled or deleted, the plugin creates,
