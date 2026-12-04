@@ -235,3 +235,7 @@ e2e/                   Docker stack and end-to-end test
 ## License
 
 AGPL-3.0, the license of the nginx-ui plugin SDKs this plugin is built on. See [LICENSE](LICENSE).
+
+---
+
+Not affiliated with or endorsed by Technitium. Technitium is a trademark of its respective owner.

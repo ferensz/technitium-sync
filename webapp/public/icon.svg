@@ -1,6 +1,35 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="14" fill="#1677ff"/>
-  <circle cx="32" cy="32" r="15" stroke="#fff" stroke-width="4"/>
-  <path d="M17 32h30M32 17c-5 4.5-7 9.5-7 15s2 10.5 7 15M32 17c5 4.5 7 9.5 7 15s-2 10.5-7 15" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
-  <path d="M46 12l6 6-6 6M52 18H40" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <defs>
+    <linearGradient id="tsync-bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6699ff"/>
+      <stop offset="1" stop-color="#3a64d8"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#tsync-bg)"/>
+  <!-- DNS records -->
+  <g fill="#fff">
+    <rect x="10" y="10" width="44" height="8" rx="3"/>
+    <rect x="10" y="22" width="44" height="8" rx="3"/>
+    <rect x="10" y="34" width="44" height="8" rx="3"/>
+    <rect x="10" y="46" width="44" height="8" rx="3"/>
+  </g>
+  <g fill="#3a64d8">
+    <circle cx="15.5" cy="14" r="2"/>
+    <circle cx="15.5" cy="26" r="2"/>
+    <circle cx="15.5" cy="38" r="2"/>
+    <circle cx="15.5" cy="50" r="2"/>
+  </g>
+  <g stroke="#a9c1ff" stroke-width="2.5" stroke-linecap="round">
+    <path d="M21.5 14h27M21.5 26h27M21.5 38h27M21.5 50h27"/>
+  </g>
+  <!-- sync badge -->
+  <circle cx="47" cy="47" r="12" fill="#22c55e" stroke="#fff" stroke-width="3"/>
+  <g stroke="#fff" stroke-width="2.4" stroke-linecap="round">
+    <path d="M41.1 46A6 6 0 0 1 52.2 44"/>
+    <path d="M52.9 48A6 6 0 0 1 41.8 50"/>
+  </g>
+  <g fill="#fff">
+    <path d="M54.3 42.8L50.1 45.2L53.5 46.3Z"/>
+    <path d="M39.7 51.2L43.9 48.8L40.5 47.7Z"/>
+  </g>
 </svg>
