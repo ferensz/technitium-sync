@@ -154,6 +154,12 @@ func planDesired(p *Plan, in PlanInput, d DesiredRecord, atName []*entry) {
 		for _, e := range owned {
 			e.used = true
 		}
+		if len(conflicts) > 0 && !in.TakeoverAll && !in.Takeover[d.Key] {
+			row.State = StateConflict
+			row.Message = "unmanaged records exist next to the managed one"
+			p.addRow(row)
+			return
+		}
 		idx := p.addRow(row)
 
 		keep := slices.IndexFunc(owned, func(e *entry) bool { return e.rec.Value() == d.Value })

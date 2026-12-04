@@ -219,6 +219,18 @@ func TestPlan(t *testing.T) {
 			want: []string{"delete A www.example.com 192.0.2.1", "update A www.example.com 10.0.0.1->10.0.0.1"},
 		},
 		{
+			name: "mixed record set is protected under skip",
+			in: PlanInput{
+				Desired: desired("site1", zone, "10.0.0.1", "", "www.example.com"),
+				TTL:     600,
+				Records: map[string][]technitium.Record{zone: {
+					a("www.example.com", "10.0.0.1", tag("site1")),
+					a("www.example.com", "192.0.2.1", "manual"),
+				}},
+			},
+			state: map[string]string{"www.example.com/A": StateConflict},
+		},
+		{
 			name: "ignored keys are left alone",
 			in: PlanInput{
 				Desired:     desired("site1", zone, "10.0.0.1", "", "www.example.com"),
