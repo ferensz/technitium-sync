@@ -93,6 +93,7 @@ type fakeDNS struct {
 	calls   []string
 	failOn  string
 	addErr  func(technitium.AddRecord) error
+	delErr  func(technitium.DeleteRecord) error
 }
 
 func newFakeDNS(zones ...string) *fakeDNS {
@@ -135,6 +136,11 @@ func (f *fakeDNS) Update(_ context.Context, r technitium.UpdateRecord) error {
 }
 func (f *fakeDNS) Delete(_ context.Context, r technitium.DeleteRecord) error {
 	f.calls = append(f.calls, fmt.Sprintf("delete %s %s %s", r.Type, r.Domain, r.Value))
+	if f.delErr != nil {
+		if err := f.delErr(r); err != nil {
+			return err
+		}
+	}
 	recs := f.records[r.Zone]
 	for i, rec := range recs {
 		if rec.Name == r.Domain && rec.Type == r.Type && (r.Type == "CNAME" || rec.Value() == r.Value) {
@@ -408,6 +414,38 @@ func TestSyncerAbortsWhenIgnoreListCannotBeRead(t *testing.T) {
 	res, err := s.Run(ctx, RunOptions{})
 	if err == nil || len(res.Issues) != 1 || res.Issues[0].Kind != IssueHost || len(d.calls) != 0 {
 		t.Fatalf("ignore failure: err=%v issues=%v DNS writes=%v", err, res.Issues, d.calls)
+	}
+}
+
+func TestAddressTakeoverKeepsOldRecordUntilReady(t *testing.T) {
+	h := newFakeHost()
+	h.addSite("shop", "enabled", "server { server_name www.example.com; }")
+	d := newFakeDNS("example.com")
+	original := a("www.example.com", "192.0.2.1", "manual")
+	d.records["example.com"] = []technitium.Record{original}
+	s := newTestSyncer(h, d)
+	ctx := context.Background()
+	if err := s.SetTakeover(ctx, Key{original.Name, "A"}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	d.failOn = original.Name
+	res := run(t, s, RunOptions{})
+	if res.Counts[StateError] != 1 || !slices.Equal(d.records["example.com"], []technitium.Record{original}) {
+		t.Fatalf("failed add removed the old address: %v", d.records)
+	}
+
+	d.failOn = ""
+	d.delErr = func(technitium.DeleteRecord) error { return errors.New("delete temporarily failed") }
+	res = run(t, s, RunOptions{})
+	if res.Counts[StateError] != 1 || len(d.records["example.com"]) != 2 {
+		t.Fatalf("failed cleanup should leave both addresses: %v", d.records)
+	}
+
+	d.delErr = nil
+	res = run(t, s, RunOptions{})
+	if records := d.records["example.com"]; res.Counts[StateTakenOver] != 1 || len(records) != 1 || records[0].Value() != "10.0.0.1" {
+		t.Fatalf("takeover did not finish on retry: %v, %v", res.Counts, records)
 	}
 }
 

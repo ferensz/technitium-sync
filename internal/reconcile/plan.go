@@ -113,7 +113,7 @@ func describe(e *entry) string {
 }
 
 func planDesired(p *Plan, in PlanInput, d DesiredRecord, atName []*entry) {
-	row := Row{Name: d.Name, Type: d.Type, Zone: d.Zone, Site: d.Site, Desired: d.Value, State: StateInSync}
+	row := Row{Name: d.Name, Type: d.Type, Zone: d.Zone, Site: d.Site, Desired: d.Value, State: StateInSync, TakeoverRequested: in.Takeover[d.Key]}
 
 	var owned, conflicts []*entry
 	for _, e := range atName {
@@ -148,18 +148,12 @@ func planDesired(p *Plan, in PlanInput, d DesiredRecord, atName []*entry) {
 	}
 
 	comment := Tag(in.OwnerID, d.Site)
-	group := d.Key.String()
+	group := d.Zone + "/" + d.Key.String()
+	for _, e := range owned {
+		e.used = true
+	}
 
-	if len(owned) > 0 {
-		for _, e := range owned {
-			e.used = true
-		}
-		if len(conflicts) > 0 && !in.TakeoverAll && !in.Takeover[d.Key] {
-			row.State = StateConflict
-			row.Message = "unmanaged records exist next to the managed one"
-			p.addRow(row)
-			return
-		}
+	if len(owned) > 0 && len(conflicts) == 0 {
 		idx := p.addRow(row)
 
 		keep := slices.IndexFunc(owned, func(e *entry) bool { return e.rec.Value() == d.Value })
@@ -181,52 +175,57 @@ func planDesired(p *Plan, in PlanInput, d DesiredRecord, atName []*entry) {
 			p.addChange(idx, Change{Kind: ChangeDelete, Zone: d.Zone, Name: d.Name, Type: d.Type, OldValue: e.rec.Value(),
 				Site: d.Site, Reason: "duplicate managed record", group: group})
 		}
-		if len(conflicts) > 0 {
-			p.Rows[idx].Message = "unmanaged records exist next to the managed one"
-		}
 		return
 	}
-
-	// An unmanaged record that already holds the desired value is adopted in
-	// place on takeover instead of being deleted and added again.
-	match := slices.IndexFunc(conflicts, func(e *entry) bool { return e.rec.Type == d.Type && e.rec.Value() == d.Value })
 
 	if len(conflicts) > 0 && !in.TakeoverAll && !in.Takeover[d.Key] {
 		row.State = StateConflict
 		row.Message = "an unmanaged record already exists"
-		if match >= 0 {
+		if slices.ContainsFunc(conflicts, func(e *entry) bool { return e.rec.Type == d.Type && e.rec.Value() == d.Value }) {
 			row.Message = "an unmanaged record with the same address already exists; take over to adopt it"
 		}
 		p.addRow(row)
 		return
 	}
 
-	row.TakeoverRequested = len(conflicts) > 0 && in.Takeover[d.Key]
-	idx := p.addRow(row)
 	if len(conflicts) == 0 {
+		idx := p.addRow(row)
 		p.addChange(idx, Change{Kind: ChangeAdd, Zone: d.Zone, Name: d.Name, Type: d.Type, Value: d.Value,
 			TTL: in.TTL, Site: d.Site, Reason: "new name", comments: comment, group: group})
 		return
 	}
 
+	idx := p.addRow(row)
 	p.Rows[idx].Message = "takes over the unmanaged record"
-	if match >= 0 {
-		p.Rows[idx].Message = "adopts the existing record"
+	for _, e := range conflicts {
+		if e.rec.Type == "CNAME" {
+			p.addChange(idx, Change{Kind: ChangeDelete, Zone: d.Zone, Name: d.Name, Type: "CNAME", OldValue: e.rec.Value(),
+				Site: d.Site, Reason: "take over: remove unmanaged record", group: group})
+		}
 	}
-	for i, e := range conflicts {
-		if i == match {
+
+	candidates := append(slices.Clone(owned), conflicts...)
+	keep := slices.IndexFunc(candidates, func(e *entry) bool { return e.rec.Type == d.Type && e.rec.Value() == d.Value })
+	if keep < 0 {
+		p.addChange(idx, Change{Kind: ChangeAdd, Zone: d.Zone, Name: d.Name, Type: d.Type, Value: d.Value,
+			TTL: in.TTL, Site: d.Site, Reason: "take over unmanaged record", comments: comment, group: group})
+	} else {
+		e := candidates[keep]
+		if !e.owned {
+			p.Rows[idx].Message = "adopts the existing record"
+		}
+		if !e.owned || e.rec.TTL != in.TTL || e.rec.Comments != comment || e.rec.Disabled {
+			p.addChange(idx, Change{Kind: ChangeUpdate, Zone: d.Zone, Name: d.Name, Type: d.Type, OldValue: d.Value, Value: d.Value,
+				TTL: in.TTL, Site: d.Site, Reason: "take over: refresh matching address", comments: comment, group: group})
+		}
+	}
+	for i, e := range candidates {
+		if i == keep || e.rec.Type == "CNAME" {
 			continue
 		}
 		p.addChange(idx, Change{Kind: ChangeDelete, Zone: d.Zone, Name: d.Name, Type: e.rec.Type, OldValue: e.rec.Value(),
-			Site: d.Site, Reason: "take over: remove unmanaged record", group: group})
+			Site: d.Site, Reason: "take over: remove superseded address", group: group})
 	}
-	if match >= 0 {
-		p.addChange(idx, Change{Kind: ChangeUpdate, Zone: d.Zone, Name: d.Name, Type: d.Type, OldValue: d.Value, Value: d.Value,
-			TTL: in.TTL, Site: d.Site, Reason: "take over: adopt matching unmanaged record", comments: comment, group: group})
-		return
-	}
-	p.addChange(idx, Change{Kind: ChangeAdd, Zone: d.Zone, Name: d.Name, Type: d.Type, Value: d.Value,
-		TTL: in.TTL, Site: d.Site, Reason: "take over unmanaged record", comments: comment, group: group})
 }
 
 func planOrphans(p *Plan, in PlanInput, byName map[string][]*entry) {
@@ -260,7 +259,7 @@ func planOrphans(p *Plan, in PlanInput, byName map[string][]*entry) {
 		default:
 			idx := p.addRow(row)
 			p.addChange(idx, Change{Kind: ChangeDelete, Zone: e.zone, Name: e.rec.Name, Type: e.rec.Type, OldValue: e.rec.Value(),
-				Site: e.site, Reason: "no enabled site needs this record", group: k.String()})
+				Site: e.site, Reason: "no enabled site needs this record", group: e.zone + "/" + k.String()})
 		}
 	}
 }

@@ -170,8 +170,8 @@ func TestPlan(t *testing.T) {
 			want: []string{
 				"delete CNAME alias.example.com elsewhere.example.net",
 				"add A alias.example.com 10.0.0.1",
-				"delete A www.example.com 192.0.2.1",
 				"add A www.example.com 10.0.0.1",
+				"delete A www.example.com 192.0.2.1",
 			},
 		},
 		{
@@ -184,7 +184,7 @@ func TestPlan(t *testing.T) {
 					a("b.example.com", "192.0.2.2", ""),
 				}},
 			},
-			want:  []string{"delete A a.example.com 192.0.2.1", "add A a.example.com 10.0.0.1"},
+			want:  []string{"add A a.example.com 10.0.0.1", "delete A a.example.com 192.0.2.1"},
 			state: map[string]string{"b.example.com/A": StateConflict},
 		},
 		{
@@ -216,7 +216,7 @@ func TestPlan(t *testing.T) {
 					a("www.example.com", "10.0.0.1", ""),
 				}},
 			},
-			want: []string{"delete A www.example.com 192.0.2.1", "update A www.example.com 10.0.0.1->10.0.0.1"},
+			want: []string{"update A www.example.com 10.0.0.1->10.0.0.1", "delete A www.example.com 192.0.2.1"},
 		},
 		{
 			name: "mixed record set is protected under skip",

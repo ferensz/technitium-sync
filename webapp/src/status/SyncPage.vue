@@ -105,7 +105,7 @@ const takeover = (r: Row) => act(`takeover:${rowId(r)}`, () => api.takeover(keyO
   : $gettext('Record taken over'))
 const cancelTakeover = (r: Row) => act(`canceltakeover:${rowId(r)}`, () => api.cancelTakeover(keyOf(r)), $gettext('Takeover of %{name} cancelled', { name: r.name }))
 // The unmanaged record already points at the target: a takeover only tags it.
-const adopts = (r: Row) => !!r.desired && (r.actual ?? []).includes(`${r.desired} (unmanaged)`)
+const adopts = (r: Row) => !!r.desired && r.actual?.length === 1 && r.actual.includes(`${r.desired} (unmanaged)`)
 const ignore = (r: Row) => act(`ignore:${rowId(r)}`, () => api.ignore(keyOf(r)), $gettext('The plugin now leaves %{name} alone', { name: r.name }))
 const unignore = (r: Row) => act(`unignore:${rowId(r)}`, () => api.unignore(keyOf(r)), $gettext('%{name} is managed again', { name: r.name }))
 
