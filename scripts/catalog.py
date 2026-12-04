@@ -100,6 +100,23 @@ def build_release(repo, rel):
     return {k: v for k, v in entry.items() if v is not None}, manifest
 
 
+def screenshots(repo, tag, manifest):
+    """The catalog screenshots from the manifest's, read from the repository at tag."""
+    base = f"https://raw.githubusercontent.com/{repo}/{tag}"
+    captions = {lang: t.get("screenshot_captions", {}) for lang, t in manifest.get("i18n", {}).items()}
+    out = []
+    for shot in manifest.get("screenshots", []):
+        entry = {"url": f"{base}/{shot['path']}"}
+        if shot.get("dark_path"):
+            entry["dark_url"] = f"{base}/{shot['dark_path']}"
+        caption = {"en": shot["caption"]} if shot.get("caption") else {}
+        caption.update({lang: c[shot["id"]] for lang, c in captions.items() if shot["id"] in c})
+        if caption:
+            entry["caption"] = caption
+        out.append(entry)
+    return out
+
+
 def version_key(v):
     core, _, pre = v.partition("-")
     return tuple(int(x) for x in core.split(".")), pre == "", pre
@@ -113,7 +130,7 @@ def main():
     repo = args.repo
     out = Path(args.out)
 
-    releases, latest_manifest = [], None
+    releases, latest_manifest, latest_tag = [], None, None
     for rel in gh_api_paginated(f"repos/{repo}/releases?per_page=100"):
         if rel["draft"]:
             continue
@@ -121,7 +138,7 @@ def main():
         if entry:
             releases.append(entry)
             if latest_manifest is None or version_key(entry["version"]) > version_key(latest_manifest["version"]):
-                latest_manifest = manifest
+                latest_manifest, latest_tag = manifest, rel["tag_name"]
     if not releases:
         sys.exit("no releases with packages found")
     releases.sort(key=lambda r: version_key(r["version"]), reverse=True)
@@ -145,6 +162,9 @@ def main():
         "trust": "community",
         "releases": releases,
     }
+    shots = screenshots(repo, latest_tag, m)
+    if shots:
+        plugin["screenshots"] = shots
     catalog = {
         "schema_version": 1,
         "name": {"en": CATALOG_NAME},
