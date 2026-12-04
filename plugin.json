@@ -5,6 +5,32 @@
   "description": "Keeps Technitium DNS records in step with the server_name values of the enabled nginx-ui sites: A and AAAA records pointing at your proxy, in the zones you choose.",
   "homepage_url": "https://github.com/ferensz/technitium-sync",
   "icon_path": "webapp/dist/icon.svg",
+  "screenshots": [
+    {
+      "id": "status",
+      "path": "docs/screenshots/1-status.png",
+      "dark_path": "docs/screenshots/1-status-dark.png",
+      "caption": "Every record of your enabled sites, with its zone, target and state"
+    },
+    {
+      "id": "conflict",
+      "path": "docs/screenshots/2-conflict.png",
+      "dark_path": "docs/screenshots/2-conflict-dark.png",
+      "caption": "Take over or ignore a record the plugin did not create"
+    },
+    {
+      "id": "preview",
+      "path": "docs/screenshots/3-preview.png",
+      "dark_path": "docs/screenshots/3-preview-dark.png",
+      "caption": "Preview what the next sync would add, update or delete"
+    },
+    {
+      "id": "settings",
+      "path": "docs/screenshots/4-settings.png",
+      "dark_path": "docs/screenshots/4-settings-dark.png",
+      "caption": "Test the connection and pick the managed zones from Technitium"
+    }
+  ],
   "api_version": 1,
   "min_nginx_ui_version": "3.0.0",
   "server": {
