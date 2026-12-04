@@ -84,7 +84,8 @@ Syncs run:
   renames, edits made in the raw config editor, and changes made while the plugin was stopped;
 * when you click **Sync now**.
 
-Every record in a zone you remove from the settings is cleaned up on the next sync.
+The plugin cleans up its records in zones you remove from the settings. Cleanup
+retries if the zone is temporarily inaccessible or a deletion fails.
 If a site's configuration cannot be read or parsed, its existing records are
 **kept** rather than deleted.
 

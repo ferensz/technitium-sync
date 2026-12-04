@@ -361,8 +361,37 @@ func TestSyncerZoneRemovedCleansUp(t *testing.T) {
 	if _, err := h.KVGet(context.Background(), kvState, &st); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(st.Zones, []string{"example.com"}) {
-		t.Errorf("state zones = %v", st.Zones)
+	if len(st.ZoneScopes) != 1 {
+		t.Fatalf("state zone scopes = %v", st.ZoneScopes)
+	}
+	for _, zones := range st.ZoneScopes {
+		if !slices.Equal(zones, []string{"example.com"}) {
+			t.Errorf("state zones = %v", zones)
+		}
+	}
+}
+
+func TestSyncerRetriesRemovedZoneCleanup(t *testing.T) {
+	h := newFakeHost()
+	h.settings[config.KeyZones] = []any{"example.com", "lan.test"}
+	h.addSite("shop", "enabled", "server { server_name app.lan.test; }")
+	d := newFakeDNS("example.com", "lan.test")
+	s := newTestSyncer(h, d)
+	run(t, s, RunOptions{})
+
+	h.settings[config.KeyZones] = []any{"example.com"}
+	h.files["sites-available/shop"] = "server {"
+	allZones := d.zones
+	d.zones = d.zones[:1] // Temporarily hidden by Technitium permissions.
+	run(t, s, RunOptions{})
+
+	d.zones = allZones
+	if res := run(t, s, RunOptions{}); res.Counts[StateKept] != 1 {
+		t.Fatalf("former zone should still protect the unreadable site: %v", res.Counts)
+	}
+	h.files["sites-available/shop"] = "server { server_name app.lan.test; }"
+	if res := run(t, s, RunOptions{}); res.Counts[StateDeleted] != 1 || len(d.records["lan.test"]) != 0 {
+		t.Fatalf("former zone wasn't cleaned up after recovery: %v", res.Counts)
 	}
 }
 

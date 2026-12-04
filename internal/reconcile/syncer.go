@@ -74,6 +74,9 @@ type state struct {
 	// Zones are the zones the plugin managed in earlier runs, so records
 	// left in a zone that was removed from the settings are cleaned up.
 	Zones []string `json:"zones"`
+	// ZoneScopes separates cleanup history by server and owner. Zones is
+	// read only for migration from earlier versions.
+	ZoneScopes map[string][]string `json:"zone_scopes,omitempty"`
 	// Notified are fingerprints of the conflicts and issues already sent
 	// as notifications.
 	Notified []string `json:"notified"`
@@ -349,7 +352,10 @@ func (s *Syncer) run(ctx context.Context, opts RunOptions, res *Result) error {
 	desired, outOfScope, dupIssues := BuildDesired(siteNames, infos, cfg.TargetIPv4, cfg.TargetIPv6)
 	res.Issues = append(res.Issues, dupIssues...)
 
-	st := s.loadState(ctx)
+	st, err := s.loadState(ctx)
+	if err != nil {
+		return storageIssue(res, "read zone history", err)
+	}
 	ignoredKeys, err := s.Ignored(ctx)
 	if err != nil {
 		return storageIssue(res, "read ignore list", err)
@@ -364,12 +370,36 @@ func (s *Syncer) run(ctx context.Context, opts RunOptions, res *Result) error {
 		takeover[k] = true
 	}
 
+	scope := fmt.Sprintf("%x", sha256.Sum256([]byte(cfg.URL+"\x00"+cfg.OwnerID)))
+	previous := st.ZoneScopes[scope]
+	if st.ZoneScopes == nil {
+		previous = st.Zones
+	}
+	if !opts.Preview {
+		if st.ZoneScopes == nil {
+			st.ZoneScopes = map[string][]string{}
+		}
+		st.ZoneScopes[scope] = mergeZones(previous, managed)
+		st.Zones = nil
+		// Record the zones before the first DNS write, so an interrupted
+		// run can still clean them up if the settings change.
+		if err := s.host.KVSet(ctx, kvState, st); err != nil {
+			return storageIssue(res, "save zone history", err)
+		}
+	}
+
 	// Records: managed zones plus earlier managed zones that still exist.
 	toRead := slices.Clone(managed)
-	for _, z := range st.Zones {
-		if zi, ok := zoneByName[z]; ok && zi.Writable() && !slices.Contains(toRead, z) {
-			toRead = append(toRead, z)
+	for _, z := range previous {
+		if slices.Contains(toRead, z) {
+			continue
 		}
+		if zi, ok := zoneByName[z]; !ok || !zi.Writable() {
+			res.Issues = append(res.Issues, Issue{Kind: IssueZone, Severity: SeverityWarning, Name: z,
+				Message: fmt.Sprintf("cleanup for zone %s is paused: the zone is missing, inaccessible or not writable", z)})
+			continue
+		}
+		toRead = append(toRead, z)
 	}
 	slices.Sort(toRead)
 	records := map[string][]technitium.Record{}
@@ -412,20 +442,19 @@ func (s *Syncer) run(ctx context.Context, opts RunOptions, res *Result) error {
 		// Remember the managed zones, and keep earlier ones only while they
 		// still hold records of ours.
 		next := slices.Clone(managed)
-		for _, z := range st.Zones {
+		for _, z := range previous {
 			if slices.Contains(next, z) {
 				continue
 			}
-			if _, exists := zoneByName[z]; !exists {
-				continue
-			}
-			if unreadable[z] || res.DryRun || pendingIn(res.Changes, z) {
+			if _, read := records[z]; !read || pendingIn(res.Changes, z) || retainedIn(res.Rows, z) {
 				next = append(next, z)
 			}
 		}
 		slices.Sort(next)
-		st.Zones = next
-		s.saveStateZones(ctx, next)
+		st.ZoneScopes[scope] = next
+		if err := s.host.KVSet(ctx, kvState, st); err != nil {
+			res.Issues = append(res.Issues, Issue{Kind: IssueHost, Severity: SeverityError, Message: "save zone history: " + err.Error()})
+		}
 	}
 	return nil
 }
@@ -433,6 +462,18 @@ func (s *Syncer) run(ctx context.Context, opts RunOptions, res *Result) error {
 func storageIssue(res *Result, action string, err error) error {
 	res.Issues = append(res.Issues, Issue{Kind: IssueHost, Severity: SeverityError, Message: action + ": " + err.Error()})
 	return errAborted
+}
+
+func mergeZones(a, b []string) []string {
+	out := append(slices.Clone(a), b...)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func retainedIn(rows []Row, zone string) bool {
+	return slices.ContainsFunc(rows, func(r Row) bool {
+		return r.Zone == zone && (r.State == StateIgnored || r.State == StateKept)
+	})
 }
 
 // pendingIn reports whether a change for zone was not applied.
@@ -587,6 +628,7 @@ func (s *Syncer) afterRun(ctx context.Context, res *Result) {
 	var st state
 	if _, err := s.host.KVGet(ctx, kvState, &st); err != nil {
 		s.log.Warnf("read state: %v", err)
+		return
 	}
 
 	var current []string
@@ -639,27 +681,10 @@ func (s *Syncer) afterRun(ctx context.Context, res *Result) {
 	}
 }
 
-func (s *Syncer) loadState(ctx context.Context) state {
-	s.kvMu.Lock()
-	defer s.kvMu.Unlock()
+func (s *Syncer) loadState(ctx context.Context) (state, error) {
 	var st state
-	if _, err := s.host.KVGet(ctx, kvState, &st); err != nil {
-		s.log.Warnf("read state: %v", err)
-	}
-	return st
-}
-
-func (s *Syncer) saveStateZones(ctx context.Context, zones []string) {
-	s.kvMu.Lock()
-	defer s.kvMu.Unlock()
-	var st state
-	if _, err := s.host.KVGet(ctx, kvState, &st); err != nil {
-		s.log.Warnf("read state: %v", err)
-	}
-	st.Zones = zones
-	if err := s.host.KVSet(ctx, kvState, st); err != nil {
-		s.log.Warnf("write state: %v", err)
-	}
+	_, err := s.host.KVGet(ctx, kvState, &st)
+	return st, err
 }
 
 func keySet(keys []Key) map[Key]bool {
