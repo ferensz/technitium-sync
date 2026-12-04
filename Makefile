@@ -14,7 +14,7 @@ GOFLAGS_BUILD := -trimpath -ldflags "-s -w"
 CLI_CONFIG := build/cli/app.ini
 CLI        := $(NGINX_UI) --config $(CLI_CONFIG)
 
-.PHONY: all test test-go test-web web build stage lint conformance pack inspect dev-up dev-down e2e hooks changelog release clean
+.PHONY: all test test-go test-web web build stage lint conformance pack inspect dev-up dev-down e2e screenshots hooks changelog release clean
 
 all: build web
 
@@ -80,6 +80,12 @@ e2e: pack
 ## dev-up: the same Docker stack with the plugin installed and configured, left running
 dev-up: pack
 	./e2e/run.sh --up
+
+## screenshots: marketplace screenshots into docs/screenshots, from demo data in the Docker stack.
+## Pass KEY=path/to/signing.key: unsigned packages show an "Unsigned" badge in the screenshots.
+screenshots: pack
+	@[ -n "$(KEY)" ] || echo "warning: no KEY given, the plugin shows as unsigned in the screenshots"
+	./e2e/run.sh --screenshots
 
 ## dev-down: remove the Docker stack and its volumes
 dev-down:

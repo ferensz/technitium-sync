@@ -21,9 +21,14 @@ services:
       NGINX_UI_NODE_SKIP_INSTALLATION: "true"
       NGINX_UI_PREDEFINED_USER_NAME: admin
       NGINX_UI_PREDEFINED_USER_PASSWORD: ${NGINX_UI_ADMIN_PASSWORD:?run e2e/run.sh}
+      # Nginx is in this container; without the socket the self check fails.
+      NGINX_UI_IGNORE_DOCKER_SOCKET: "true"
       NGINX_UI_PLUGIN_ENABLED: "true"
       NGINX_UI_PLUGIN_DEVELOPER_MODE: "true"
       NGINX_UI_PLUGIN_ALLOW_UPLOADS: "true"
+      # The project's publisher key: a package packed with KEY= installs as a
+      # community plugin instead of an unsigned one (used for the screenshots).
+      NGINX_UI_PLUGIN_TRUSTED_PUBLIC_KEYS: "RWQY1+yZB0FURi9mvFGhEQ6K1hvBs9tKw3wKewnUOpMkDnQ27mtQT+nB ferensz"
     ports:
       - "127.0.0.1:19080:80"
     volumes:
@@ -35,6 +40,30 @@ services:
         volume:
           nocopy: true
       - nginx-ui:/etc/nginx-ui
+
+  # Captures the marketplace screenshots, see e2e/screenshots.sh. Only run on
+  # demand: compose --profile screenshots run --rm screenshots <shot>...
+  # The npm package must match the version of the image's browsers.
+  screenshots:
+    image: mcr.microsoft.com/playwright:v1.65.2-noble
+    profiles: [screenshots]
+    depends_on:
+      - nginx-ui
+    environment:
+      NUI_URL: http://nginx-ui
+      NUI_USER: admin
+      NUI_PASS: ${NGINX_UI_ADMIN_PASSWORD:?run e2e/run.sh}
+    volumes:
+      - ./screenshots.mjs:/work/screenshots.mjs:ro
+      - ../docs/screenshots:/out
+    entrypoint:
+      - sh
+      - -c
+      - |
+        mkdir -p /tmp/pw && cp /work/screenshots.mjs /tmp/pw/ && cd /tmp/pw &&
+        npm install --silent --no-audit --no-fund playwright@1.65.2 &&
+        node screenshots.mjs "$$@"
+      - screenshots
 
 volumes:
   nginx:

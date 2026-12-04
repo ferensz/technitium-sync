@@ -212,6 +212,7 @@ Everything runs in Docker (`e2e/compose.yml`); nothing else is installed on the 
 make e2e       # pack, start the stack, install the plugin, run the scenarios, tear down
 make dev-up    # pack, start the stack, install and configure the plugin, leave it running
 make dev-down  # remove the stack and its volumes
+make screenshots KEY=~/keys/technitium-sync/signing.key  # marketplace screenshots, see below
 ```
 
 The scenarios cover:
@@ -222,6 +223,19 @@ The scenarios cover:
 * disabling and deleting the site.
 
 The generated admin passwords are kept in `e2e/.env`, which is git-ignored.
+
+### Marketplace screenshots
+
+`make screenshots` fills the same stack with demo sites, zones and records
+(`e2e/screenshots.sh`). It then captures the status page, a conflict, the preview and the
+settings panel in the light and the dark theme. Playwright runs in its own container
+(`e2e/screenshots.mjs`), and the images go to `docs/screenshots/`. Pass `KEY=` so the package is
+signed: the stack trusts the publisher key, and an unsigned package shows an "Unsigned" badge in
+the settings screenshot. `KEEP=1 e2e/run.sh --screenshots` leaves the stack running afterwards.
+
+The images are listed under `screenshots` in `plugin.json`. The marketplace reads them from the
+repository at the tag of each release, so commit new screenshots before tagging. They show up
+with the next release.
 
 Project layout:
 

@@ -7,7 +7,11 @@
 #   e2e/run.sh            run the test, tear the stack down afterwards
 #   e2e/run.sh --keep     run the test and leave the stack up for a look at the UI
 #   e2e/run.sh --up       only start the stack, install and configure the plugin
+#   e2e/run.sh --screenshots  fill the stack with demo data and capture the
+#                         marketplace screenshots into docs/screenshots
 #   e2e/run.sh --down     remove the stack and its volumes
+#
+# KEEP=1 leaves the stack running in every mode.
 #
 # Needs: docker (with compose), curl, python3, and the package from `make pack`.
 set -euo pipefail
@@ -21,13 +25,14 @@ ZONE=example.test
 SITE=e2e-shop
 
 MODE=test
-KEEP=0
+KEEP=${KEEP:-0}
 case "${1:-}" in
   --keep) KEEP=1 ;;
   --up) MODE=up; KEEP=1 ;;
+  --screenshots) MODE=screenshots ;;
   --down) "${COMPOSE[@]}" down -v --remove-orphans; exit 0 ;;
   "") ;;
-  *) echo "usage: $0 [--keep|--up|--down]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--keep|--up|--screenshots|--down]" >&2; exit 2 ;;
 esac
 
 if ! docker info >/dev/null 2>&1; then
@@ -151,9 +156,10 @@ record_count() {
   records | json "len([r for r in d['response']['records'] if r['name']=='$1' and r['type']=='$2'])"
 }
 
+# save_site CONTENT [SITE]
 save_site() {
-  local content=$1
-  nui POST "/sites/$SITE" "$(python3 -c 'import json,sys; print(json.dumps({"content": sys.argv[1], "overwrite": True}))' "$content")" >/dev/null
+  local content=$1 site=${2:-$SITE}
+  nui POST "/sites/$site" "$(python3 -c 'import json,sys; print(json.dumps({"content": sys.argv[1], "overwrite": True}))' "$content")" >/dev/null
 }
 
 save_settings() {
@@ -214,6 +220,12 @@ step "Saving the plugin settings"
 resp=$(save_settings "$(settings_json 10.10.0.1)")
 if echo "$resp" | grep -q '"target_ipv4"'; then ok "settings saved"; else bad "settings not saved: $resp"; fi
 if echo "$resp" | grep -q "$API_TOKEN"; then bad "the API token came back to the client"; else ok "the API token is redacted in the response"; fi
+
+if [[ $MODE == screenshots ]]; then
+  # shellcheck source=e2e/screenshots.sh
+  source ./screenshots.sh
+  exit 0
+fi
 
 if [[ $MODE == up ]]; then
   save_site $'server {\n    listen 80;\n    server_name www.example.test api.example.test;\n    return 200 "ok";\n}\n'
