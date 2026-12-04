@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -91,6 +92,7 @@ type fakeDNS struct {
 	records map[string][]technitium.Record
 	calls   []string
 	failOn  string
+	addErr  func(technitium.AddRecord) error
 }
 
 func newFakeDNS(zones ...string) *fakeDNS {
@@ -110,6 +112,11 @@ func (f *fakeDNS) ListZoneRecords(_ context.Context, z string) ([]technitium.Rec
 }
 func (f *fakeDNS) Add(_ context.Context, r technitium.AddRecord) error {
 	f.calls = append(f.calls, fmt.Sprintf("add %s %s %s", r.Type, r.Domain, r.Value))
+	if f.addErr != nil {
+		if err := f.addErr(r); err != nil {
+			return err
+		}
+	}
 	if f.failOn != "" && strings.Contains(r.Domain, f.failOn) {
 		return errors.New("boom")
 	}
@@ -375,6 +382,46 @@ func TestSyncerAbortsWhenIgnoreListCannotBeRead(t *testing.T) {
 	}
 }
 
+func TestTakeoverQueuedDuringRunIsNotPruned(t *testing.T) {
+	h := newFakeHost()
+	h.addSite("shop", "enabled", "server { server_name new.example.com conflict.example.com; }")
+	d := newFakeDNS("example.com")
+	d.records["example.com"] = []technitium.Record{a("conflict.example.com", "192.0.2.1", "manual")}
+	started, release := make(chan struct{}), make(chan struct{})
+	d.addErr = func(technitium.AddRecord) error {
+		close(started)
+		<-release
+		return nil
+	}
+	s := newTestSyncer(h, d)
+	ctx := context.Background()
+	runDone := make(chan error, 1)
+	go func() {
+		_, err := s.Run(ctx, RunOptions{})
+		runDone <- err
+	}()
+	<-started
+	key := Key{"conflict.example.com", "A"}
+	queued := make(chan error, 1)
+	go func() { queued <- s.SetTakeover(ctx, key, true) }()
+	select {
+	case err := <-queued:
+		close(release)
+		t.Fatalf("queue changed during an in-flight reconcile: %v", err)
+	case <-time.After(25 * time.Millisecond):
+		close(release)
+	}
+	if err := <-runDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-queued; err != nil {
+		t.Fatal(err)
+	}
+	if keys, err := s.Takeovers(ctx); err != nil || !slices.Equal(keys, []Key{key}) {
+		t.Fatalf("new takeover was lost: %v, %v", keys, err)
+	}
+}
+
 func TestSyncerParseErrorKeepsRecords(t *testing.T) {
 	h := newFakeHost()
 	d := newFakeDNS("example.com")
@@ -478,8 +525,8 @@ func TestCheckConnectionUsesSavedToken(t *testing.T) {
 func TestTriggerCoalesces(t *testing.T) {
 	h := newFakeHost()
 	d := newFakeDNS("example.com")
-	runs := 0
-	s := NewSyncer(h, func(config.Settings) (DNS, error) { runs++; return d, nil }, WithDebounce(50*time.Millisecond))
+	var runs atomic.Int32
+	s := NewSyncer(h, func(config.Settings) (DNS, error) { runs.Add(1); return d, nil }, WithDebounce(50*time.Millisecond))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go s.Loop(ctx)
@@ -491,7 +538,7 @@ func TestTriggerCoalesces(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	time.Sleep(200 * time.Millisecond)
-	if runs < 1 || runs > 2 {
+	if runs := runs.Load(); runs < 1 || runs > 2 {
 		t.Errorf("runs = %d, want 1 or 2 for 11 triggers", runs)
 	}
 }

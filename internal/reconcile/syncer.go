@@ -683,6 +683,11 @@ func (s *Syncer) Ignored(ctx context.Context) ([]Key, error) {
 
 // SetIgnored adds key to or removes it from the ignore list.
 func (s *Syncer) SetIgnored(ctx context.Context, key Key, ignore bool) error {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.kvMu.Lock()
 	defer s.kvMu.Unlock()
 	var keys []Key
@@ -716,6 +721,11 @@ func (s *Syncer) Takeovers(ctx context.Context) ([]Key, error) {
 // SetTakeover saves or cancels a takeover request. A saved request is applied
 // by every run until the record is ours, so it survives dry-run.
 func (s *Syncer) SetTakeover(ctx context.Context, key Key, on bool) error {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.kvMu.Lock()
 	defer s.kvMu.Unlock()
 	var keys []Key
