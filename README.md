@@ -175,8 +175,22 @@ cp ~/keys/technitium-sync/plugin.signer ~/keys/technitium-sync/plugin.signer.min
 gh secret set PLUGIN_SIGNING_KEY < ~/keys/technitium-sync/signing.key
 ```
 
-To release: bump `version` in `plugin.json` (and `webapp/package.json`), commit, then
-`git tag v0.1.0 && git push origin v0.1.0`.
+Commits follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`,
+`feat!:`, `chore:`…), enforced by a commit-msg hook (`make hooks`, once per clone) and by the
+`commits` CI job. Versioning and `CHANGELOG.md` are handled by
+[cocogitto](https://docs.cocogitto.io/) (`cog.toml`):
+
+```sh
+make changelog            # preview the next changelog section
+make release              # cog bump --auto; or BUMP=--minor / --patch / --major
+git push origin main vX.Y.Z
+```
+
+`make release` runs the tests, sets the version in `plugin.json`, `webapp/package.json` and
+`webapp/package-lock.json`, prepends the new section to `CHANGELOG.md`, commits
+`chore(version): vX.Y.Z` and tags `vX.Y.Z`. The release workflow uses that changelog section as
+the GitHub release notes, which the marketplace catalog shows as the version's notes. While the
+plugin is 0.x, prefer an explicit `BUMP=--minor` over `--auto` for breaking changes.
 
 After publishing, the release workflow rebuilds the marketplace catalog
 (`scripts/catalog.py` → `v1/index.json` on GitHub Pages, `.github/workflows/catalog.yml`)

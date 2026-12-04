@@ -1,0 +1,33 @@
+# Cocogitto: conventional commits, version bumps and CHANGELOG.md.
+# Release with `make release` (cog bump --auto), then push main and the tag.
+
+# History up to ff2f286 predates conventional commits; CI checks only the
+# commits each push or pull request adds (see the commits job in ci.yml).
+ignore_merge_commits = true
+tag_prefix = "v"
+branch_whitelist = ["main"]
+
+# The version lives in plugin.json (checked against the tag by release.yml)
+# and in webapp/package.json + package-lock.json.
+pre_bump_hooks = [
+  "make test",
+  "jq --arg v {{version}} '.version = $v' plugin.json > plugin.json.tmp && mv plugin.json.tmp plugin.json",
+  "npm --prefix webapp version {{version}} --no-git-tag-version --allow-same-version",
+]
+post_bump_hooks = [
+  "echo 'Tagged v{{version}}. Publish with: git push origin main v{{version}}'",
+]
+
+[git_hooks.commit-msg]
+script = """#!/bin/sh
+set -e
+cog verify --file $1
+"""
+
+[changelog]
+path = "CHANGELOG.md"
+template = "remote"
+remote = "github.com"
+owner = "ferensz"
+repository = "technitium-sync"
+authors = [{ signature = "Ferenc Balogh", username = "ferensz" }]

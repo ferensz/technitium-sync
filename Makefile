@@ -14,7 +14,7 @@ GOFLAGS_BUILD := -trimpath -ldflags "-s -w"
 CLI_CONFIG := build/cli/app.ini
 CLI        := $(NGINX_UI) --config $(CLI_CONFIG)
 
-.PHONY: all test test-go test-web web build stage lint conformance pack inspect dev-up dev-down e2e clean
+.PHONY: all test test-go test-web web build stage lint conformance pack inspect dev-up dev-down e2e hooks changelog release clean
 
 all: build web
 
@@ -84,6 +84,18 @@ dev-up: pack
 ## dev-down: remove the Docker stack and its volumes
 dev-down:
 	./e2e/run.sh --down
+
+## hooks: install the cocogitto commit-msg hook (conventional commits)
+hooks:
+	cog install-hook --all --overwrite
+
+## changelog: preview the changelog cocogitto would write
+changelog:
+	cog changelog
+
+## release: bump version (BUMP=--patch|--minor|--major, default --auto), update CHANGELOG.md, commit and tag
+release:
+	cog bump $(or $(BUMP),--auto)
 
 clean:
 	rm -rf build out dist webapp/dist database.db plugins

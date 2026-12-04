@@ -12,7 +12,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/setup
+      - name: Install cocogitto
+        uses: cocogitto/cocogitto-action@v4
+        with:
+          install-only: true
 
       - name: Check tag matches plugin.json version
         run: |
@@ -48,12 +54,15 @@ jobs:
           rm -f "$RUNNER_TEMP/signing.key"
           cd out && for f in *.tar.gz; do sha256sum "$f" > "$f.sha256"; done
 
+      - name: Release notes from the changelog
+        run: cog changelog --at "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" out/*.tar.gz out/*.sha256 \
-            --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+            --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
 
   catalog:
     needs: release
