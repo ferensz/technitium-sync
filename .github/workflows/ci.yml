@@ -19,9 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: cocogitto/cocogitto-action@v4
-        with:
-          install-only: true
+      - uses: ./.github/actions/cog
       - name: Conventional commits in this push or pull request
         env:
           RANGE: ${{ github.event_name == 'pull_request' && format('{0}..{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || format('{0}..{1}', github.event.before, github.sha) }}

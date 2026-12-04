@@ -15,10 +15,7 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup
-      - name: Install cocogitto
-        uses: cocogitto/cocogitto-action@v4
-        with:
-          install-only: true
+      - uses: ./.github/actions/cog
 
       - name: Check tag matches plugin.json version
         run: |

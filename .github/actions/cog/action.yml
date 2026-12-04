@@ -1,0 +1,29 @@
+name: Install cocogitto
+description: The pinned cog release used for commit checks and release notes (same major as cog.toml expects)
+inputs:
+  version:
+    description: cocogitto release
+    default: 7.0.0
+  sha256:
+    description: SHA-256 of cocogitto-<version>-x86_64-unknown-linux-musl.tar.gz
+    default: e03938ff2c4c86d71c00c0f3284dbbe95c5ca76fe34a51f33e945c23010d59bb
+runs:
+  using: composite
+  steps:
+    - name: Install cog
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        SHA256: ${{ inputs.sha256 }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/cog"
+        tar="cocogitto-$VERSION-x86_64-unknown-linux-musl.tar.gz"
+        mkdir -p "$dir/bin"
+        cd "$dir"
+        gh release download "$VERSION" -R cocogitto/cocogitto -p "$tar"
+        echo "$SHA256  $tar" | sha256sum -c -
+        tar xzf "$tar" --strip-components=1 -C bin x86_64-unknown-linux-musl/cog
+        echo "$dir/bin" >> "$GITHUB_PATH"
+        "$dir/bin/cog" --version
