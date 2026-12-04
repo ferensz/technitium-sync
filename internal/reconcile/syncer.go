@@ -350,7 +350,19 @@ func (s *Syncer) run(ctx context.Context, opts RunOptions, res *Result) error {
 	res.Issues = append(res.Issues, dupIssues...)
 
 	st := s.loadState(ctx)
-	ignored := s.loadIgnored(ctx)
+	ignoredKeys, err := s.Ignored(ctx)
+	if err != nil {
+		return storageIssue(res, "read ignore list", err)
+	}
+	takeoverKeys, err := s.Takeovers(ctx)
+	if err != nil {
+		return storageIssue(res, "read takeover list", err)
+	}
+	ignored := keySet(ignoredKeys)
+	takeover := keySet(takeoverKeys)
+	for _, k := range opts.Takeover {
+		takeover[k] = true
+	}
 
 	// Records: managed zones plus earlier managed zones that still exist.
 	toRead := slices.Clone(managed)
@@ -378,10 +390,6 @@ func (s *Syncer) run(ctx context.Context, opts RunOptions, res *Result) error {
 		records[z] = recs
 	}
 
-	takeover := s.loadTakeovers(ctx)
-	for _, k := range opts.Takeover {
-		takeover[k] = true
-	}
 	plan := BuildPlan(PlanInput{
 		Desired:         desired,
 		Records:         records,
@@ -420,6 +428,11 @@ func (s *Syncer) run(ctx context.Context, opts RunOptions, res *Result) error {
 		s.saveStateZones(ctx, next)
 	}
 	return nil
+}
+
+func storageIssue(res *Result, action string, err error) error {
+	res.Issues = append(res.Issues, Issue{Kind: IssueHost, Severity: SeverityError, Message: action + ": " + err.Error()})
+	return errAborted
 }
 
 // pendingIn reports whether a change for zone was not applied.
@@ -649,11 +662,7 @@ func (s *Syncer) saveStateZones(ctx context.Context, zones []string) {
 	}
 }
 
-func (s *Syncer) loadIgnored(ctx context.Context) map[Key]bool {
-	keys, err := s.Ignored(ctx)
-	if err != nil {
-		s.log.Warnf("read ignore list: %v", err)
-	}
+func keySet(keys []Key) map[Key]bool {
 	out := make(map[Key]bool, len(keys))
 	for _, k := range keys {
 		out[k] = true
@@ -691,18 +700,6 @@ func (s *Syncer) SetIgnored(ctx context.Context, key Key, ignore bool) error {
 	}
 	slices.SortFunc(keys, compareKeys)
 	return s.host.KVSet(ctx, kvIgnored, keys)
-}
-
-func (s *Syncer) loadTakeovers(ctx context.Context) map[Key]bool {
-	keys, err := s.Takeovers(ctx)
-	if err != nil {
-		s.log.Warnf("read takeover list: %v", err)
-	}
-	out := make(map[Key]bool, len(keys))
-	for _, k := range keys {
-		out[k] = true
-	}
-	return out
 }
 
 // Takeovers returns the saved takeover requests.

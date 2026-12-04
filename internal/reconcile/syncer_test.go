@@ -25,6 +25,7 @@ type fakeHost struct {
 	sites    []protocol.HostSite
 	files    map[string]string
 	kv       map[string]json.RawMessage
+	kvError  string
 	notes    []string
 }
 
@@ -63,6 +64,9 @@ func (h *fakeHost) NginxConfigGet(_ context.Context, path string) (string, error
 func (h *fakeHost) KVGet(_ context.Context, key string, out any) (bool, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if key == h.kvError {
+		return false, errors.New("storage unavailable")
+	}
 	raw, ok := h.kv[key]
 	if !ok {
 		return false, nil
@@ -352,6 +356,22 @@ func TestSyncerZoneRemovedCleansUp(t *testing.T) {
 	}
 	if !reflect.DeepEqual(st.Zones, []string{"example.com"}) {
 		t.Errorf("state zones = %v", st.Zones)
+	}
+}
+
+func TestSyncerAbortsWhenIgnoreListCannotBeRead(t *testing.T) {
+	h := newFakeHost()
+	d := newFakeDNS("example.com")
+	d.records["example.com"] = []technitium.Record{a("old.example.com", "10.0.0.1", tag("old"))}
+	s := newTestSyncer(h, d)
+	ctx := context.Background()
+	if err := s.SetIgnored(ctx, Key{"old.example.com", "A"}, true); err != nil {
+		t.Fatal(err)
+	}
+	h.kvError = kvIgnored
+	res, err := s.Run(ctx, RunOptions{})
+	if err == nil || len(res.Issues) != 1 || res.Issues[0].Kind != IssueHost || len(d.calls) != 0 {
+		t.Fatalf("ignore failure: err=%v issues=%v DNS writes=%v", err, res.Issues, d.calls)
 	}
 }
 
