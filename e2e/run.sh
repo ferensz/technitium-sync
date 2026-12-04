@@ -180,10 +180,10 @@ print(json.dumps({
   "target_ipv4": sys.argv[2],
   "target_ipv6": sys.argv[3],
   "ttl": 60,
-  "conflict_policy": "skip",
+  "conflict_policy": sys.argv[5],
   "owner_id": "e2e",
   "dry_run": sys.argv[4] == "1",
-}))' "$API_TOKEN" "$1" "${2:-}" "${DRY_RUN:-0}"
+}))' "$API_TOKEN" "$1" "${2:-}" "${DRY_RUN:-0}" "${CONFLICT_POLICY:-skip}"
 }
 
 # ---------------------------------------------------------------- stack
@@ -315,6 +315,21 @@ nui POST "/plugins/$ID/http/records/ignore" '{"name":"other.example.test","type"
 step "Preview and sync from the status API"
 pending=$(nui POST "/plugins/$ID/http/preview" | json 'len(d["result"]["changes"])')
 if [[ "$pending" == 0 ]]; then ok "preview shows nothing left to do"; else bad "preview still has $pending changes"; fi
+
+step "Dual-stack takeover replaces a CNAME in one sync"
+resp=$(ts /api/zones/records/add --data-urlencode domain=alias.example.test --data-urlencode "zone=$ZONE" \
+  -d type=CNAME -d cname=external.example.net -d ttl=300)
+[[ "$(json 'd["status"]' <<<"$resp")" == ok ]] || die "could not create the CNAME: $resp"
+save_site 'server { listen 80; server_name alias.example.test; return 200 "ok"; }'
+eventually "alias.example.test is a conflict" state_is alias.example.test A conflict
+save_settings "$(CONFLICT_POLICY=takeover settings_json 10.10.0.2 2001:db8::10)" >/dev/null
+eventually "CNAME takeover creates both addresses in the same run" \
+  state_is alias.example.test AAAA taken_over
+if has_record alias.example.test A 10.10.0.2 && has_record alias.example.test AAAA 2001:db8::10; then
+  ok "both replacement records are managed"
+else
+  bad "a replacement record is missing"
+fi
 
 step "Disabling and deleting the site removes its records"
 nui POST "/sites/$SITE/disable" >/dev/null

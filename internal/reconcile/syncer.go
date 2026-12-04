@@ -96,7 +96,7 @@ type runSummary struct {
 type RunOptions struct {
 	// Trigger names what started the run, for the log and the UI.
 	Trigger string
-	// Preview plans without writing, notifying or replacing the last result.
+	// Preview plans without writing DNS, notifying or replacing the last result.
 	Preview bool
 	// Takeover holds one-shot takeovers for this run only, on top of the
 	// saved takeover requests (see SetTakeover).
@@ -388,6 +388,22 @@ func (s *Syncer) run(ctx context.Context, opts RunOptions, res *Result) error {
 		}
 	}
 
+	journal, err := s.loadCNAMERecovery(ctx, cfg.URL)
+	if err != nil {
+		return storageIssue(res, "read CNAME recovery", err)
+	}
+	if journal.record != nil {
+		if res.DryRun {
+			res.Issues = append(res.Issues, Issue{Kind: IssueAPI, Severity: SeverityError,
+				Name: journal.record.Record.Name, Message: "an interrupted CNAME conversion needs recovery before the next live sync"})
+			return errAborted
+		}
+		if err := journal.recover(ctx, dns); err != nil {
+			res.Issues = append(res.Issues, Issue{Kind: IssueApply, Severity: SeverityError, Message: "recover CNAME: " + err.Error()})
+			return errAborted
+		}
+	}
+
 	// Records: managed zones plus earlier managed zones that still exist.
 	toRead := slices.Clone(managed)
 	for _, z := range previous {
@@ -435,7 +451,7 @@ func (s *Syncer) run(ctx context.Context, opts RunOptions, res *Result) error {
 	res.Changes = plan.Changes
 
 	if !res.DryRun {
-		s.apply(ctx, dns, res)
+		s.apply(ctx, dns, journal, res)
 	}
 
 	if !opts.Preview {
@@ -488,13 +504,20 @@ func pendingIn(changes []Change, zone string) bool {
 
 // apply writes the planned changes in order. A failure in one RRset skips the
 // rest of that RRset but not the others.
-func (s *Syncer) apply(ctx context.Context, dns DNS, res *Result) {
-	failed := map[string]bool{}
+func (s *Syncer) apply(ctx context.Context, dns DNS, journal *cnameRecovery, res *Result) {
+	failed := map[string]string{}
 	for i := range res.Changes {
 		c := &res.Changes[i]
-		if failed[c.group] {
+		if failed[c.group] != "" {
 			c.Status = ChangeSkipped
+			c.Error = failed[c.group]
 			continue
+		}
+		if c.cname != nil {
+			if err := journal.begin(ctx, dns, c.Zone, *c.cname); err != nil {
+				s.applyFailure(res, c, failed, err)
+				continue
+			}
 		}
 		var err error
 		switch c.Kind {
@@ -506,16 +529,34 @@ func (s *Syncer) apply(ctx context.Context, dns DNS, res *Result) {
 			err = dns.Delete(ctx, technitium.DeleteRecord{Zone: c.Zone, Domain: c.Name, Type: c.Type, Value: c.OldValue})
 		}
 		if err != nil {
-			c.Status, c.Error = ChangeFailed, err.Error()
-			failed[c.group] = true
-			res.Issues = append(res.Issues, Issue{Kind: IssueApply, Severity: SeverityError, Name: c.Name, Site: c.Site,
-				Message: fmt.Sprintf("%s %s %s: %v", c.Kind, c.Type, c.Name, err)})
-			s.log.Warnf("%s %s %s in %s failed: %v", c.Kind, c.Type, c.Name, c.Zone, err)
+			if journal.matches(c) {
+				// A timed-out request may have succeeded. Check DNS before
+				// restoring, with time to recover even if the caller left.
+				recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+				if recoveryErr := journal.recover(recoveryCtx, dns); recoveryErr != nil {
+					err = fmt.Errorf("%w; CNAME recovery will retry: %v", err, recoveryErr)
+				}
+				cancel()
+			}
+			s.applyFailure(res, c, failed, err)
 			continue
 		}
 		c.Status = ChangeApplied
+		if c.Kind != ChangeDelete && journal.matches(c) {
+			if err := journal.clear(ctx); err != nil {
+				res.Issues = append(res.Issues, Issue{Kind: IssueHost, Severity: SeverityError, Message: err.Error()})
+			}
+		}
 		s.log.Infof("%s %s %s in %s (%s) %s", c.Kind, c.Type, c.Name, c.Zone, c.Reason, changeValue(c))
 	}
+}
+
+func (s *Syncer) applyFailure(res *Result, c *Change, failed map[string]string, err error) {
+	c.Status, c.Error = ChangeFailed, err.Error()
+	failed[c.group] = c.Error
+	res.Issues = append(res.Issues, Issue{Kind: IssueApply, Severity: SeverityError, Name: c.Name, Site: c.Site,
+		Message: fmt.Sprintf("%s %s %s: %v", c.Kind, c.Type, c.Name, err)})
+	s.log.Warnf("%s %s %s in %s failed: %v", c.Kind, c.Type, c.Name, c.Zone, err)
 }
 
 func changeValue(c *Change) string {

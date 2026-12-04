@@ -10,6 +10,8 @@ package reconcile
 import (
 	"strings"
 	"time"
+
+	"github.com/ferensz/technitium-sync/internal/technitium"
 )
 
 // Key identifies one managed RRset: an owner name and a record type.
@@ -48,6 +50,7 @@ type Row struct {
 	// TakeoverRequested marks a row taken over because a user asked for it
 	// (not the global policy); the request is kept until it is applied.
 	TakeoverRequested bool `json:"takeover_requested,omitempty"`
+	TakeoverBlocked   bool `json:"takeover_blocked,omitempty"`
 }
 
 // ChangeKind is the kind of a planned record change.
@@ -85,6 +88,7 @@ type Change struct {
 	comments string
 	row      int
 	group    string
+	cname    *technitium.Record // Original alias to journal before conversion.
 }
 
 // Issue severities.

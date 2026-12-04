@@ -28,6 +28,7 @@ export interface Row {
   state: RowState
   message?: string
   takeover_requested?: boolean
+  takeover_blocked?: boolean
 }
 
 export interface Change {

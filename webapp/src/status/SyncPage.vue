@@ -368,6 +368,7 @@ const settingsHint = () => h('span', [
           <template v-else-if="column.key === 'actions'">
             <ASpace v-if="(record as Row).state === 'conflict'" size="small">
               <APopconfirm
+                v-if="!(record as Row).takeover_blocked"
                 :title="$gettext('Take over %{name}?', { name: (record as Row).name })"
                 :description="adopts(record as Row)
                   ? $gettext('Adopts the existing %{type} record for %{target} by adding the ownership tag; the address does not change.', { type: (record as Row).type ?? 'A', target: (record as Row).desired ?? '' })

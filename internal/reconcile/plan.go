@@ -76,8 +76,9 @@ func BuildPlan(in PlanInput) Plan {
 	slices.SortFunc(keys, compareKeys)
 
 	var p Plan
+	cnameDeletes := map[*entry]bool{}
 	for _, k := range keys {
-		planDesired(&p, in, in.Desired[k], byName[k.Name])
+		planDesired(&p, in, in.Desired[k], byName[k.Name], cnameDeletes)
 	}
 	planOrphans(&p, in, byName)
 	return p
@@ -112,7 +113,7 @@ func describe(e *entry) string {
 	return e.rec.Value() + " (unmanaged)"
 }
 
-func planDesired(p *Plan, in PlanInput, d DesiredRecord, atName []*entry) {
+func planDesired(p *Plan, in PlanInput, d DesiredRecord, atName []*entry, cnameDeletes map[*entry]bool) {
 	row := Row{Name: d.Name, Type: d.Type, Zone: d.Zone, Site: d.Site, Desired: d.Value, State: StateInSync, TakeoverRequested: in.Takeover[d.Key]}
 
 	var owned, conflicts []*entry
@@ -178,6 +179,19 @@ func planDesired(p *Plan, in PlanInput, d DesiredRecord, atName []*entry) {
 		return
 	}
 
+	alias := slices.IndexFunc(conflicts, func(e *entry) bool { return e.rec.Type == "CNAME" })
+	if alias >= 0 {
+		e := conflicts[alias]
+		if e.rec.Disabled || e.rec.ExpiryTTL != 0 || e.rec.Value() == "" {
+			row.State = StateConflict
+			row.TakeoverBlocked = true
+			row.Message = "this CNAME cannot be taken over safely; replace it in Technitium"
+			p.addRow(row)
+			return
+		}
+		group = d.Zone + "/" + d.Name + "/CNAME"
+	}
+
 	if len(conflicts) > 0 && !in.TakeoverAll && !in.Takeover[d.Key] {
 		row.State = StateConflict
 		row.Message = "an unmanaged record already exists"
@@ -197,10 +211,12 @@ func planDesired(p *Plan, in PlanInput, d DesiredRecord, atName []*entry) {
 
 	idx := p.addRow(row)
 	p.Rows[idx].Message = "takes over the unmanaged record"
-	for _, e := range conflicts {
-		if e.rec.Type == "CNAME" {
+	if alias >= 0 {
+		e := conflicts[alias]
+		if !cnameDeletes[e] {
+			cnameDeletes[e] = true
 			p.addChange(idx, Change{Kind: ChangeDelete, Zone: d.Zone, Name: d.Name, Type: "CNAME", OldValue: e.rec.Value(),
-				Site: d.Site, Reason: "take over: remove unmanaged record", group: group})
+				Site: d.Site, Reason: "take over: remove CNAME before adding address records", group: group, cname: &e.rec})
 		}
 	}
 

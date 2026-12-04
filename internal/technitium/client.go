@@ -248,12 +248,13 @@ type RData struct {
 
 // Record is one resource record.
 type Record struct {
-	Name     string `json:"name"`
-	Type     string `json:"type"`
-	TTL      int    `json:"ttl"`
-	Disabled bool   `json:"disabled"`
-	Comments string `json:"comments,omitempty"`
-	RData    RData  `json:"rData"`
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	TTL       int    `json:"ttl"`
+	ExpiryTTL int    `json:"expiryTtl,omitempty"`
+	Disabled  bool   `json:"disabled"`
+	Comments  string `json:"comments,omitempty"`
+	RData     RData  `json:"rData"`
 }
 
 // Value returns the comparable record value: a canonical IP address for A
@@ -307,8 +308,8 @@ func (c *Client) ListZoneRecords(ctx context.Context, zone string) ([]Record, er
 type AddRecord struct {
 	Zone      string
 	Domain    string
-	Type      string // A or AAAA
-	Value     string // IP address
+	Type      string // A, AAAA or CNAME
+	Value     string // IP address or CNAME target
 	TTL       int
 	Comments  string
 	Overwrite bool
@@ -320,8 +321,12 @@ func (c *Client) Add(ctx context.Context, r AddRecord) error {
 	params.Set("zone", NormalizeName(r.Zone))
 	params.Set("domain", NormalizeName(r.Domain))
 	params.Set("type", r.Type)
-	params.Set("ipAddress", r.Value)
-	if r.TTL > 0 {
+	if r.Type == "CNAME" {
+		params.Set("cname", r.Value)
+	} else {
+		params.Set("ipAddress", r.Value)
+	}
+	if r.TTL > 0 || r.Type == "CNAME" {
 		params.Set("ttl", strconv.Itoa(r.TTL))
 	}
 	if r.Comments != "" {

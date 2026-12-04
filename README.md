@@ -172,6 +172,7 @@ New conflicts and errors also raise an nginx-ui notification, once per problem.
   Deleting an enabled site is not possible in nginx-ui; the disable that has to come first does
   trigger an immediate sync.
 * `server_name` values inside `include`d files are not read.
+* Disabled or expiring CNAMEs must be replaced manually in Technitium.
 * In an nginx-ui cluster, every node runs its own plugin. Either install the plugin on
   one node only, or use the same owner ID and settings on every node. The syncs are
   idempotent.

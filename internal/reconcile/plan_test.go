@@ -393,3 +393,22 @@ func TestPlanSameAddressMessages(t *testing.T) {
 		t.Errorf("adopt change = %+v", c)
 	}
 }
+
+func TestPlanLeavesUnrestorableCNAMEAlone(t *testing.T) {
+	const zone = "example.com"
+	alias := cname("alias.example.com", "target.example.net")
+	alias.ExpiryTTL = 120
+	p := BuildPlan(PlanInput{
+		Desired:     desired("site1", zone, "10.0.0.1", "2001:db8::1", alias.Name),
+		Records:     map[string][]technitium.Record{zone: {alias}},
+		TakeoverAll: true,
+	})
+	if len(p.Changes) != 0 || len(p.Rows) != 2 {
+		t.Fatalf("expiring alias was not protected: %+v", p)
+	}
+	for _, row := range p.Rows {
+		if row.State != StateConflict || !row.TakeoverBlocked {
+			t.Errorf("row should show takeovers are unavailable: %+v", row)
+		}
+	}
+}

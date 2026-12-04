@@ -121,7 +121,11 @@ func (f *fakeDNS) Add(_ context.Context, r technitium.AddRecord) error {
 	if f.failOn != "" && strings.Contains(r.Domain, f.failOn) {
 		return errors.New("boom")
 	}
-	f.records[r.Zone] = append(f.records[r.Zone], technitium.Record{Name: r.Domain, Type: r.Type, TTL: r.TTL, Comments: r.Comments, RData: technitium.RData{IPAddress: r.Value}})
+	data := technitium.RData{IPAddress: r.Value}
+	if r.Type == "CNAME" {
+		data = technitium.RData{CNAME: r.Value}
+	}
+	f.records[r.Zone] = append(f.records[r.Zone], technitium.Record{Name: r.Domain, Type: r.Type, TTL: r.TTL, Comments: r.Comments, RData: data})
 	return nil
 }
 func (f *fakeDNS) Update(_ context.Context, r technitium.UpdateRecord) error {
@@ -446,6 +450,49 @@ func TestAddressTakeoverKeepsOldRecordUntilReady(t *testing.T) {
 	res = run(t, s, RunOptions{})
 	if records := d.records["example.com"]; res.Counts[StateTakenOver] != 1 || len(records) != 1 || records[0].Value() != "10.0.0.1" {
 		t.Fatalf("takeover did not finish on retry: %v, %v", res.Counts, records)
+	}
+}
+
+func TestCNAMEConversionRecoveryAfterRestart(t *testing.T) {
+	h := newFakeHost()
+	h.settings[config.KeyConflictPolicy] = config.PolicyTakeover
+	h.settings[config.KeyTargetIPv6] = "2001:db8::1"
+	h.addSite("shop", "enabled", "server { server_name alias.example.com; }")
+	d := newFakeDNS("example.com")
+	original := cname("alias.example.com", "target.example.net")
+	original.Comments = "manual alias"
+	d.records["example.com"] = []technitium.Record{original}
+
+	d.addErr = func(technitium.AddRecord) error { return errors.New("DNS unavailable after delete") }
+	res := run(t, newTestSyncer(h, d), RunOptions{})
+	if res.Counts[StateError] != 2 || len(d.records["example.com"]) != 0 {
+		t.Fatalf("conversion should need recovery: %v, %v", res.Counts, d.records)
+	}
+	if !strings.Contains(res.Issues[0].Message, "CNAME recovery will retry") {
+		t.Fatalf("recovery failure not reported: %v", res.Issues)
+	}
+
+	// If takeover is canceled before the plugin restarts, recovery must
+	// still restore the alias without trying to convert it again.
+	h.settings[config.KeyConflictPolicy] = config.PolicySkip
+	d.addErr = nil
+	d.calls = nil
+	s := newTestSyncer(h, d)
+	res = run(t, s, RunOptions{})
+	if res.Counts[StateConflict] != 2 || !slices.Equal(d.records["example.com"], []technitium.Record{original}) {
+		t.Fatalf("restart did not restore the original CNAME: %v, %v", res.Counts, d.records)
+	}
+
+	h.settings[config.KeyConflictPolicy] = config.PolicyTakeover
+	d.calls = nil
+	res = run(t, s, RunOptions{})
+	want := []string{
+		"delete CNAME alias.example.com target.example.net",
+		"add A alias.example.com 10.0.0.1",
+		"add AAAA alias.example.com 2001:db8::1",
+	}
+	if res.Counts[StateTakenOver] != 2 || !slices.Equal(d.calls, want) {
+		t.Fatalf("dual-stack takeover: %v, %v", res.Counts, d.calls)
 	}
 }
 
