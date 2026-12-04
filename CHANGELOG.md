@@ -2,6 +2,12 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.3.0](https://github.com/ferensz/technitium-sync/compare/4b7037ea9606000047808d26d0fe14f71164259b..v0.3.0) - 2026-12-04
+#### Features
+- new Technitium-inspired sync icon - ([4b7037e](https://github.com/ferensz/technitium-sync/commit/4b7037ea9606000047808d26d0fe14f71164259b)) - [@ferensz](https://github.com/ferensz)
+
+- - -
+
 ## [v0.2.0](https://github.com/ferensz/technitium-sync/compare/ff2f2860953aeea711a380f65434881b5d4935f2..v0.2.0) - 2026-12-04
 #### Features
 - (**takeover**) keep takeover requests until applied and adopt same-address records - ([7f14466](https://github.com/ferensz/technitium-sync/commit/7f144666cadd3152827ddaa5e68ef67fe1afa7f4)) - [@ferensz](https://github.com/ferensz)
