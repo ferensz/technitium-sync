@@ -1,7 +1,7 @@
 {
   "id": "io.github.ferensz.technitium-sync",
   "name": "Technitium DNS Sync",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Keeps Technitium DNS records in step with the server_name values of the enabled nginx-ui sites: A and AAAA records pointing at your proxy, in the zones you choose.",
   "homepage_url": "https://github.com/ferensz/technitium-sync",
   "icon_path": "webapp/dist/icon.svg",
