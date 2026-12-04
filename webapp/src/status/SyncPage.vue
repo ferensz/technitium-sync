@@ -175,16 +175,20 @@ const filtered = computed(() => {
     .sort((a, b) => (stateOrder[a.state] ?? 99) - (stateOrder[b.state] ?? 99) || a.name.localeCompare(b.name) || (a.type ?? '').localeCompare(b.type ?? ''))
 })
 
+// Every column has a width and the table is as wide as their sum, so a narrow
+// window scrolls the table sideways instead of squeezing the names; the name,
+// the state and the actions stay in view while it scrolls.
 const columns = computed(() => [
-  { title: $gettext('Name'), dataIndex: 'name', key: 'name' },
+  { title: $gettext('Name'), dataIndex: 'name', key: 'name', width: 210, fixed: 'left' as const },
   { title: $gettext('Type'), dataIndex: 'type', key: 'type', width: 70 },
-  { title: $gettext('Zone'), dataIndex: 'zone', key: 'zone', ellipsis: true, width: 140 },
-  { title: $gettext('Site'), dataIndex: 'site', key: 'site', ellipsis: true, width: 120 },
+  { title: $gettext('Zone'), dataIndex: 'zone', key: 'zone', ellipsis: true, width: 130 },
+  { title: $gettext('Site'), dataIndex: 'site', key: 'site', ellipsis: true, width: 110 },
   { title: $gettext('Target'), dataIndex: 'desired', key: 'desired', width: 140 },
   { title: $gettext('Current'), key: 'actual', width: 170 },
-  { title: $gettext('State'), key: 'state', width: 120 },
-  { title: $gettext('Actions'), key: 'actions', width: 180 },
+  { title: $gettext('State'), key: 'state', width: 120, fixed: 'right' as const },
+  { title: $gettext('Actions'), key: 'actions', width: 180, fixed: 'right' as const },
 ])
+const tableWidth = computed(() => columns.value.reduce((sum, c) => sum + c.width, 0))
 
 function zoneColor(status: string, disabled?: boolean) {
   if (status !== 'ok')
@@ -336,14 +340,15 @@ const settingsHint = () => h('span', [
         :loading="loading && !!result"
         :pagination="{ pageSize: 50, hideOnSinglePage: true, showSizeChanger: false }"
         size="middle"
-        :scroll="{ x: 1000 }"
+        :scroll="{ x: tableWidth }"
       >
         <template #emptyText>
           <AEmpty :description="rows.length ? $gettext('No record matches the filters') : $gettext('No enabled site has a server name in the managed zones yet')" />
         </template>
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
-            <code>{{ (record as Row).name }}</code>
+            <!-- A long name wraps before a dot, not inside a label. -->
+            <code><template v-for="(label, i) in (record as Row).name.split('.')" :key="i"><wbr v-if="i">{{ i ? '.' : '' }}{{ label }}</template></code>
           </template>
           <template v-else-if="column.key === 'desired'">
             <code v-if="(record as Row).desired">{{ (record as Row).desired }}</code>
