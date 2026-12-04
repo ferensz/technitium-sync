@@ -100,7 +100,12 @@ async function applyPreview() {
 const keyOf = (r: Row): RecordKey => ({ name: r.name, type: r.type ?? 'A' })
 const rowId = (r: Row) => `${r.name}|${r.type ?? ''}|${r.zone ?? ''}|${r.state}`
 
-const takeover = (r: Row) => act(`takeover:${rowId(r)}`, () => api.takeover(keyOf(r)), $gettext('Record taken over'))
+const takeover = (r: Row) => act(`takeover:${rowId(r)}`, () => api.takeover(keyOf(r)), result.value?.settings?.dry_run
+  ? $gettext('Takeover queued, it will be applied when dry-run is off')
+  : $gettext('Record taken over'))
+const cancelTakeover = (r: Row) => act(`canceltakeover:${rowId(r)}`, () => api.cancelTakeover(keyOf(r)), $gettext('Takeover of %{name} cancelled', { name: r.name }))
+// The unmanaged record already points at the target: a takeover only tags it.
+const adopts = (r: Row) => !!r.desired && (r.actual ?? []).includes(`${r.desired} (unmanaged)`)
 const ignore = (r: Row) => act(`ignore:${rowId(r)}`, () => api.ignore(keyOf(r)), $gettext('The plugin now leaves %{name} alone', { name: r.name }))
 const unignore = (r: Row) => act(`unignore:${rowId(r)}`, () => api.unignore(keyOf(r)), $gettext('%{name} is managed again', { name: r.name }))
 
@@ -359,7 +364,9 @@ const settingsHint = () => h('span', [
             <ASpace v-if="(record as Row).state === 'conflict'" size="small">
               <APopconfirm
                 :title="$gettext('Take over %{name}?', { name: (record as Row).name })"
-                :description="$gettext('Replaces %{current} with a managed %{type} record pointing at %{target}.', { current: ((record as Row).actual ?? []).join(', '), type: (record as Row).type ?? 'A', target: (record as Row).desired ?? '' })"
+                :description="adopts(record as Row)
+                  ? $gettext('Adopts the existing %{type} record for %{target} by adding the ownership tag; the address does not change.', { type: (record as Row).type ?? 'A', target: (record as Row).desired ?? '' })
+                  : $gettext('Replaces %{current} with a managed %{type} record pointing at %{target}.', { current: ((record as Row).actual ?? []).join(', '), type: (record as Row).type ?? 'A', target: (record as Row).desired ?? '' })"
                 :ok-text="$gettext('Take over')"
                 :cancel-text="$gettext('Cancel')"
                 @confirm="takeover(record as Row)"
@@ -380,6 +387,15 @@ const settingsHint = () => h('span', [
               @click="unignore(record as Row)"
             >
               {{ $gettext('Stop ignoring') }}
+            </AButton>
+            <AButton
+              v-else-if="(record as Row).takeover_requested && ['pending', 'error'].includes((record as Row).state)"
+              size="small"
+              :loading="busy === `canceltakeover:${rowId(record as Row)}`"
+              :disabled="!!busy"
+              @click="cancelTakeover(record as Row)"
+            >
+              {{ $gettext('Cancel takeover') }}
             </AButton>
           </template>
         </template>

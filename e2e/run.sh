@@ -141,6 +141,16 @@ row_state() {
 }
 state_is() { [[ "$(row_state "$1" "$2")" == "$3" ]]; }
 
+# row_field NAME TYPE FIELD: one field of a row on the status page.
+row_field() {
+  status | json "next((r.get('$3') for r in d['result']['rows'] if r['name']=='$1' and r.get('type','')=='$2'), None)"
+}
+
+# record_count NAME TYPE: how many records of that type the name has.
+record_count() {
+  records | json "len([r for r in d['response']['records'] if r['name']=='$1' and r['type']=='$2'])"
+}
+
 save_site() {
   local content=$1
   nui POST "/sites/$SITE" "$(python3 -c 'import json,sys; print(json.dumps({"content": sys.argv[1], "overwrite": True}))' "$content")" >/dev/null
@@ -166,8 +176,8 @@ print(json.dumps({
   "ttl": 60,
   "conflict_policy": "skip",
   "owner_id": "e2e",
-  "dry_run": False,
-}))' "$API_TOKEN" "$1" "${2:-}"
+  "dry_run": sys.argv[4] == "1",
+}))' "$API_TOKEN" "$1" "${2:-}" "${DRY_RUN:-0}"
 }
 
 # ---------------------------------------------------------------- stack
@@ -260,6 +270,35 @@ if [[ "$(row_state manual.example.test A)" == conflict ]]; then ok "Stop ignorin
 nui POST "/plugins/$ID/http/records/takeover" '{"name":"manual.example.test","type":"A"}' >/dev/null
 eventually "Take over replaces it with a managed record" has_record manual.example.test A 10.10.0.2
 if no_record manual.example.test A 192.0.2.50; then ok "the old unmanaged record is gone"; else bad "the old record is still there"; fi
+
+step "A takeover in dry-run is kept, and a same-address record is adopted in place"
+ts /api/zones/records/add --data-urlencode domain=same.example.test --data-urlencode "zone=$ZONE" -d type=A -d ipAddress=10.10.0.2 -d ttl=300 >/dev/null
+ts /api/zones/records/add --data-urlencode domain=other.example.test --data-urlencode "zone=$ZONE" -d type=A -d ipAddress=192.0.2.60 -d ttl=300 >/dev/null
+DRY_RUN=1 save_settings "$(DRY_RUN=1 settings_json 10.10.0.2)" >/dev/null
+save_site $'server {\n    listen 80;\n    server_name www.example.test shop.example.test manual.example.test same.example.test other.example.test;\n    return 200 "ok";\n}\n'
+eventually "same.example.test (same address, unmanaged) is a conflict" state_is same.example.test A conflict
+eventually "other.example.test is a conflict" state_is other.example.test A conflict
+msg=$(row_field same.example.test A message)
+if [[ "$msg" == *"same address"* ]]; then ok "the conflict says the address already matches"; else bad "conflict message: $msg"; fi
+
+nui POST "/plugins/$ID/http/records/takeover" '{"name":"same.example.test","type":"A"}' >/dev/null
+nui POST "/plugins/$ID/http/records/takeover" '{"name":"other.example.test","type":"A"}' >/dev/null
+if state_is same.example.test A pending; then ok "the first takeover stays pending after a second one"; else bad "same.example.test is $(row_state same.example.test A)"; fi
+nui POST "/plugins/$ID/http/sync" >/dev/null
+if state_is same.example.test A pending && state_is other.example.test A pending; then ok "both takeovers survive a dry-run sync"; else bad "after sync: same=$(row_state same.example.test A) other=$(row_state other.example.test A)"; fi
+if [[ "$(row_field same.example.test A takeover_requested)" == true ]]; then ok "the row is marked as a requested takeover"; else bad "takeover_requested is not set"; fi
+if has_record same.example.test A 10.10.0.2 unmanaged && has_record other.example.test A 192.0.2.60 unmanaged; then ok "dry-run wrote nothing"; else bad "dry-run changed records"; fi
+
+nui DELETE "/plugins/$ID/http/records/takeover?name=other.example.test&type=A" >/dev/null
+if state_is other.example.test A conflict; then ok "Cancel takeover brings the conflict back"; else bad "after cancel: $(row_state other.example.test A)"; fi
+
+save_settings "$(settings_json 10.10.0.2)" >/dev/null
+eventually "leaving dry-run adopts same.example.test (now managed)" has_record same.example.test A 10.10.0.2 managed
+if [[ "$(record_count same.example.test A)" == 1 ]]; then ok "same.example.test still has exactly one A record"; else bad "same.example.test has $(record_count same.example.test A) A records"; fi
+if has_record other.example.test A 192.0.2.60 unmanaged; then ok "the cancelled takeover left other.example.test alone"; else bad "other.example.test was changed"; fi
+nui POST "/plugins/$ID/http/sync" >/dev/null
+if state_is same.example.test A in_sync; then ok "the adopted record is in sync"; else bad "same.example.test is $(row_state same.example.test A)"; fi
+nui POST "/plugins/$ID/http/records/ignore" '{"name":"other.example.test","type":"A"}' >/dev/null
 
 step "Preview and sync from the status API"
 pending=$(nui POST "/plugins/$ID/http/preview" | json 'len(d["result"]["changes"])')

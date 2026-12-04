@@ -60,8 +60,9 @@ func (nopLogger) Errorf(string, ...any) {}
 
 // KV keys.
 const (
-	kvState   = "state"
-	kvIgnored = "ignored"
+	kvState    = "state"
+	kvIgnored  = "ignored"
+	kvTakeover = "takeover"
 )
 
 // maxNotified bounds the fingerprints kept to avoid repeated notifications.
@@ -92,7 +93,8 @@ type RunOptions struct {
 	Trigger string
 	// Preview plans without writing, notifying or replacing the last result.
 	Preview bool
-	// Takeover holds one-shot takeovers requested from the UI.
+	// Takeover holds one-shot takeovers for this run only, on top of the
+	// saved takeover requests (see SetTakeover).
 	Takeover []Key
 }
 
@@ -217,6 +219,9 @@ func (s *Syncer) Run(ctx context.Context, opts RunOptions) (*Result, error) {
 	res.DurationMs = s.now().Sub(start).Milliseconds()
 	finish(res)
 
+	if !opts.Preview && err == nil {
+		s.pruneTakeovers(ctx, res)
+	}
 	if !opts.Preview {
 		s.afterRun(ctx, res)
 		s.resMu.Lock()
@@ -367,7 +372,7 @@ func (s *Syncer) run(ctx context.Context, opts RunOptions, res *Result) error {
 		records[z] = recs
 	}
 
-	takeover := map[Key]bool{}
+	takeover := s.loadTakeovers(ctx)
 	for _, k := range opts.Takeover {
 		takeover[k] = true
 	}
@@ -680,6 +685,82 @@ func (s *Syncer) SetIgnored(ctx context.Context, key Key, ignore bool) error {
 	}
 	slices.SortFunc(keys, compareKeys)
 	return s.host.KVSet(ctx, kvIgnored, keys)
+}
+
+func (s *Syncer) loadTakeovers(ctx context.Context) map[Key]bool {
+	keys, err := s.Takeovers(ctx)
+	if err != nil {
+		s.log.Warnf("read takeover list: %v", err)
+	}
+	out := make(map[Key]bool, len(keys))
+	for _, k := range keys {
+		out[k] = true
+	}
+	return out
+}
+
+// Takeovers returns the saved takeover requests.
+func (s *Syncer) Takeovers(ctx context.Context) ([]Key, error) {
+	s.kvMu.Lock()
+	defer s.kvMu.Unlock()
+	var keys []Key
+	if _, err := s.host.KVGet(ctx, kvTakeover, &keys); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+// SetTakeover saves or cancels a takeover request. A saved request is applied
+// by every run until the record is ours, so it survives dry-run.
+func (s *Syncer) SetTakeover(ctx context.Context, key Key, on bool) error {
+	s.kvMu.Lock()
+	defer s.kvMu.Unlock()
+	var keys []Key
+	if _, err := s.host.KVGet(ctx, kvTakeover, &keys); err != nil {
+		return err
+	}
+	idx := slices.Index(keys, key)
+	switch {
+	case on && idx < 0:
+		keys = append(keys, key)
+	case !on && idx >= 0:
+		keys = slices.Delete(keys, idx, idx+1)
+	default:
+		return nil
+	}
+	slices.SortFunc(keys, compareKeys)
+	return s.host.KVSet(ctx, kvTakeover, keys)
+}
+
+// pruneTakeovers drops the takeover requests that are done or moot: kept are
+// only those whose record is still waiting (pending in dry-run) or failed.
+func (s *Syncer) pruneTakeovers(ctx context.Context, res *Result) {
+	waiting := map[Key]bool{}
+	for _, r := range res.Rows {
+		if r.Desired == "" || (r.State != StatePending && r.State != StateError) {
+			continue
+		}
+		// An error row without the flag is an unreadable zone: keep the
+		// request for the next run.
+		if r.TakeoverRequested || r.State == StateError {
+			waiting[Key{r.Name, r.Type}] = true
+		}
+	}
+
+	s.kvMu.Lock()
+	defer s.kvMu.Unlock()
+	var keys []Key
+	if _, err := s.host.KVGet(ctx, kvTakeover, &keys); err != nil {
+		s.log.Warnf("read takeover list: %v", err)
+		return
+	}
+	kept := slices.DeleteFunc(slices.Clone(keys), func(k Key) bool { return !waiting[k] })
+	if len(kept) == len(keys) {
+		return
+	}
+	if err := s.host.KVSet(ctx, kvTakeover, kept); err != nil {
+		s.log.Warnf("write takeover list: %v", err)
+	}
 }
 
 // CheckConnection tests a URL and token, falling back to the saved token

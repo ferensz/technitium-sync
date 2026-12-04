@@ -267,6 +267,63 @@ func TestSyncerConflictIgnoreTakeoverAndNotify(t *testing.T) {
 	}
 }
 
+func TestSyncerTakeoverSurvivesDryRun(t *testing.T) {
+	h := newFakeHost()
+	h.settings[config.KeyDryRun] = true
+	d := newFakeDNS("example.com")
+	d.records["example.com"] = []technitium.Record{
+		a("www.example.com", "10.0.0.1", "manual"),
+		a("shop.example.com", "192.0.2.9", "manual"),
+	}
+	h.addSite("shop", "enabled", "server { server_name www.example.com shop.example.com; }")
+	s := newTestSyncer(h, d)
+	ctx := context.Background()
+	www, shop := Key{"www.example.com", "A"}, Key{"shop.example.com", "A"}
+
+	run(t, s, RunOptions{})
+	notes := len(h.notes)
+
+	// Take over www, then shop: www must stay pending, not flip back.
+	for _, k := range []Key{www, shop} {
+		if err := s.SetTakeover(ctx, k, true); err != nil {
+			t.Fatal(err)
+		}
+		run(t, s, RunOptions{})
+	}
+	res := run(t, s, RunOptions{})
+	if res.Counts[StatePending] != 2 || res.Counts[StateConflict] != 0 || len(d.calls) != 0 {
+		t.Fatalf("dry-run takeovers: %v calls %v", res.Counts, d.calls)
+	}
+	if len(h.notes) != notes {
+		t.Fatalf("takeover in dry-run notified again: %v", h.notes[notes:])
+	}
+	if keys, _ := s.Takeovers(ctx); len(keys) != 2 {
+		t.Fatalf("saved takeovers = %v", keys)
+	}
+
+	// Cancel shop: back to conflict.
+	if err := s.SetTakeover(ctx, shop, false); err != nil {
+		t.Fatal(err)
+	}
+	res = run(t, s, RunOptions{})
+	if res.Counts[StateConflict] != 1 || res.Counts[StatePending] != 1 {
+		t.Fatalf("after cancel: %v", res.Counts)
+	}
+
+	// Leave dry-run: www is adopted in place and the request is cleared.
+	h.settings[config.KeyDryRun] = false
+	res = run(t, s, RunOptions{})
+	if res.Counts[StateTakenOver] != 1 || !slices.Equal(d.calls, []string{"update A www.example.com 10.0.0.1->10.0.0.1"}) {
+		t.Fatalf("apply: %v calls %v", res.Counts, d.calls)
+	}
+	if keys, _ := s.Takeovers(ctx); len(keys) != 0 {
+		t.Fatalf("takeover not cleared: %v", keys)
+	}
+	if res = run(t, s, RunOptions{}); res.Counts[StateInSync] != 1 {
+		t.Fatalf("adopted record not in sync: %v", res.Counts)
+	}
+}
+
 func TestSyncerZoneRemovedCleansUp(t *testing.T) {
 	h := newFakeHost()
 	h.settings[config.KeyZones] = []any{"example.com", "lan.test"}

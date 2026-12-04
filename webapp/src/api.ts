@@ -43,6 +43,10 @@ export async function takeover(key: RecordKey): Promise<StatusResponse> {
   return (await http().post<StatusResponse>('/records/takeover', key)).data
 }
 
+export async function cancelTakeover(key: RecordKey): Promise<StatusResponse> {
+  return (await http().delete<StatusResponse>('/records/takeover', { params: key })).data
+}
+
 export async function checkConnection(req: { url: string, token: string, tls_skip_verify: boolean }): Promise<CheckResponse> {
   return (await http().post<CheckResponse>('/technitium/check', req)).data
 }

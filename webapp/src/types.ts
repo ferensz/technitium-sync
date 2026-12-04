@@ -27,6 +27,7 @@ export interface Row {
   actual?: string[]
   state: RowState
   message?: string
+  takeover_requested?: boolean
 }
 
 export interface Change {

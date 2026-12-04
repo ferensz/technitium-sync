@@ -181,25 +181,46 @@ func planDesired(p *Plan, in PlanInput, d DesiredRecord, atName []*entry) {
 		return
 	}
 
+	// An unmanaged record that already holds the desired value is adopted in
+	// place on takeover instead of being deleted and added again.
+	match := slices.IndexFunc(conflicts, func(e *entry) bool { return e.rec.Type == d.Type && e.rec.Value() == d.Value })
+
 	if len(conflicts) > 0 && !in.TakeoverAll && !in.Takeover[d.Key] {
 		row.State = StateConflict
 		row.Message = "an unmanaged record already exists"
+		if match >= 0 {
+			row.Message = "an unmanaged record with the same address already exists; take over to adopt it"
+		}
 		p.addRow(row)
 		return
 	}
 
+	row.TakeoverRequested = len(conflicts) > 0 && in.Takeover[d.Key]
 	idx := p.addRow(row)
-	reason := "new name"
-	if len(conflicts) > 0 {
-		reason = "take over unmanaged record"
-		p.Rows[idx].Message = "takes over the unmanaged record"
-		for _, e := range conflicts {
-			p.addChange(idx, Change{Kind: ChangeDelete, Zone: d.Zone, Name: d.Name, Type: e.rec.Type, OldValue: e.rec.Value(),
-				Site: d.Site, Reason: "take over: remove unmanaged record", group: group})
+	if len(conflicts) == 0 {
+		p.addChange(idx, Change{Kind: ChangeAdd, Zone: d.Zone, Name: d.Name, Type: d.Type, Value: d.Value,
+			TTL: in.TTL, Site: d.Site, Reason: "new name", comments: comment, group: group})
+		return
+	}
+
+	p.Rows[idx].Message = "takes over the unmanaged record"
+	if match >= 0 {
+		p.Rows[idx].Message = "adopts the existing record"
+	}
+	for i, e := range conflicts {
+		if i == match {
+			continue
 		}
+		p.addChange(idx, Change{Kind: ChangeDelete, Zone: d.Zone, Name: d.Name, Type: e.rec.Type, OldValue: e.rec.Value(),
+			Site: d.Site, Reason: "take over: remove unmanaged record", group: group})
+	}
+	if match >= 0 {
+		p.addChange(idx, Change{Kind: ChangeUpdate, Zone: d.Zone, Name: d.Name, Type: d.Type, OldValue: d.Value, Value: d.Value,
+			TTL: in.TTL, Site: d.Site, Reason: "take over: adopt matching unmanaged record", comments: comment, group: group})
+		return
 	}
 	p.addChange(idx, Change{Kind: ChangeAdd, Zone: d.Zone, Name: d.Name, Type: d.Type, Value: d.Value,
-		TTL: in.TTL, Site: d.Site, Reason: reason, comments: comment, group: group})
+		TTL: in.TTL, Site: d.Site, Reason: "take over unmanaged record", comments: comment, group: group})
 }
 
 func planOrphans(p *Plan, in PlanInput, byName map[string][]*entry) {

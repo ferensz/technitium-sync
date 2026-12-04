@@ -21,6 +21,7 @@ type Syncer interface {
 	Run(ctx context.Context, opts reconcile.RunOptions) (*reconcile.Result, error)
 	SetIgnored(ctx context.Context, key reconcile.Key, ignore bool) error
 	Ignored(ctx context.Context) ([]reconcile.Key, error)
+	SetTakeover(ctx context.Context, key reconcile.Key, on bool) error
 	CheckConnection(ctx context.Context, url, token string, skipVerify bool) (technitium.Session, []technitium.Zone, error)
 }
 
@@ -56,7 +57,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /records/ignore", a.listIgnored)
 	mux.HandleFunc("POST /records/ignore", a.ignore(true))
 	mux.HandleFunc("DELETE /records/ignore", a.ignore(false))
-	mux.HandleFunc("POST /records/takeover", a.takeover)
+	mux.HandleFunc("POST /records/takeover", a.takeover(true))
+	mux.HandleFunc("DELETE /records/takeover", a.takeover(false))
 	mux.HandleFunc("POST /technitium/check", a.check)
 	return mux
 }
@@ -139,17 +141,29 @@ func (a *API) ignore(on bool) http.HandlerFunc {
 	}
 }
 
-func (a *API) takeover(w http.ResponseWriter, r *http.Request) {
-	key, err := readKey(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
+// takeover saves (on) or cancels a takeover request, then runs. A saved
+// request stays until the record is ours, so it survives dry-run.
+func (a *API) takeover(on bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		key, err := readKey(r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		trigger := "take over " + key.String()
+		if !on {
+			trigger = "cancel take over " + key.String()
+		}
+		a.audit(r, trigger)
+		if err := a.syncer.SetTakeover(r.Context(), key, on); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), runTimeout)
+		defer cancel()
+		res, _ := a.syncer.Run(ctx, reconcile.RunOptions{Trigger: trigger})
+		a.respond(w, r, res)
 	}
-	a.audit(r, "take over "+key.String())
-	ctx, cancel := context.WithTimeout(r.Context(), runTimeout)
-	defer cancel()
-	res, _ := a.syncer.Run(ctx, reconcile.RunOptions{Trigger: "take over " + key.String(), Takeover: []reconcile.Key{key}})
-	a.respond(w, r, res)
 }
 
 // CheckRequest is the body of POST /technitium/check.

@@ -125,8 +125,11 @@ panel marks other zones and does not let you select them.
 * a table of every record with its zone, site, target address, current value and state;
 * **Preview**, which lists what the next sync would add, update or delete without writing anything,
   and **Sync now**;
-* for a **conflict**: **Take over** replaces the existing record once, even when the
-  global policy is *leave it*. **Ignore** makes the plugin leave that name alone for good.
+* for a **conflict**: **Take over** replaces the existing record, even when the
+  global policy is *leave it*. If the existing record already points at the target address,
+  it is adopted in place (the plugin adds its ownership tag, with no delete and re-add).
+  The request is kept until it has been applied, so in dry-run the row stays *pending*
+  and **Cancel takeover** withdraws it. **Ignore** makes the plugin leave that name alone for good.
   For an **ignored** name, **Stop ignoring** undoes it.
 
 New conflicts and errors also raise an nginx-ui notification, once per problem.

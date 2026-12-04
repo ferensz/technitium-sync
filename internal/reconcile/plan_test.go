@@ -188,6 +188,37 @@ func TestPlan(t *testing.T) {
 			state: map[string]string{"b.example.com/A": StateConflict},
 		},
 		{
+			name: "same-address unmanaged record still conflicts with skip policy",
+			in: PlanInput{
+				Desired: desired("site1", zone, "10.0.0.1", "", "www.example.com"),
+				Records: map[string][]technitium.Record{zone: {a("www.example.com", "10.0.0.1", "")}},
+			},
+			want:  nil,
+			state: map[string]string{"www.example.com/A": StateConflict},
+		},
+		{
+			name: "takeover adopts a same-address unmanaged record in place",
+			in: PlanInput{
+				Desired:  desired("site1", zone, "10.0.0.1", "", "www.example.com"),
+				Takeover: map[Key]bool{{"www.example.com", "A"}: true},
+				Records:  map[string][]technitium.Record{zone: {a("www.example.com", "10.0.0.1", "manual")}},
+			},
+			want:  []string{"update A www.example.com 10.0.0.1->10.0.0.1"},
+			state: map[string]string{"www.example.com/A": StatePending},
+		},
+		{
+			name: "takeover keeps the matching record and removes the others",
+			in: PlanInput{
+				Desired:     desired("site1", zone, "10.0.0.1", "", "www.example.com"),
+				TakeoverAll: true,
+				Records: map[string][]technitium.Record{zone: {
+					a("www.example.com", "192.0.2.1", ""),
+					a("www.example.com", "10.0.0.1", ""),
+				}},
+			},
+			want: []string{"delete A www.example.com 192.0.2.1", "update A www.example.com 10.0.0.1->10.0.0.1"},
+		},
+		{
 			name: "ignored keys are left alone",
 			in: PlanInput{
 				Desired:     desired("site1", zone, "10.0.0.1", "", "www.example.com"),
@@ -323,5 +354,30 @@ func TestTag(t *testing.T) {
 	}
 	if strings.HasPrefix(tg, "{") {
 		t.Error("tag must not start with {")
+	}
+}
+
+func TestPlanSameAddressMessages(t *testing.T) {
+	const zone = "example.com"
+	in := PlanInput{
+		Desired: desired("site1", zone, "10.0.0.1", "", "www.example.com"),
+		Records: map[string][]technitium.Record{zone: {a("www.example.com", "10.0.0.1", "")}},
+		OwnerID: owner,
+	}
+	p := BuildPlan(in)
+	if msg := p.Rows[0].Message; !strings.Contains(msg, "same address") {
+		t.Errorf("conflict message = %q", msg)
+	}
+	if p.Rows[0].TakeoverRequested {
+		t.Error("conflict row marked as takeover requested")
+	}
+
+	in.Takeover = map[Key]bool{{"www.example.com", "A"}: true}
+	p = BuildPlan(in)
+	if !p.Rows[0].TakeoverRequested || p.Rows[0].Message != "adopts the existing record" {
+		t.Errorf("takeover row = %+v", p.Rows[0])
+	}
+	if c := p.Changes[0]; c.comments != Tag(owner, "site1") || !strings.HasPrefix(c.Reason, "take over") {
+		t.Errorf("adopt change = %+v", c)
 	}
 }

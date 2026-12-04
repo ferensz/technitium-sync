@@ -45,6 +45,9 @@ type Row struct {
 	Actual  []string `json:"actual,omitempty"`
 	State   string   `json:"state"`
 	Message string   `json:"message,omitempty"`
+	// TakeoverRequested marks a row taken over because a user asked for it
+	// (not the global policy); the request is kept until it is applied.
+	TakeoverRequested bool `json:"takeover_requested,omitempty"`
 }
 
 // ChangeKind is the kind of a planned record change.

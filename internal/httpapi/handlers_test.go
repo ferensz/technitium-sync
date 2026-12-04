@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,6 +18,7 @@ type fakeSyncer struct {
 	last     *reconcile.Result
 	runs     []reconcile.RunOptions
 	ignored  []reconcile.Key
+	takeover []reconcile.Key
 	checkErr error
 	checked  []string
 }
@@ -35,6 +37,14 @@ func (f *fakeSyncer) SetIgnored(_ context.Context, k reconcile.Key, on bool) err
 	return nil
 }
 func (f *fakeSyncer) Ignored(context.Context) ([]reconcile.Key, error) { return f.ignored, nil }
+func (f *fakeSyncer) SetTakeover(_ context.Context, k reconcile.Key, on bool) error {
+	if on {
+		f.takeover = append(f.takeover, k)
+	} else {
+		f.takeover = slices.DeleteFunc(f.takeover, func(x reconcile.Key) bool { return x == k })
+	}
+	return nil
+}
 func (f *fakeSyncer) CheckConnection(_ context.Context, url, token string, _ bool) (technitium.Session, []technitium.Zone, error) {
 	f.checked = append(f.checked, url+"|"+token)
 	if f.checkErr != nil {
@@ -129,9 +139,20 @@ func TestIgnoreAndTakeover(t *testing.T) {
 	if rec := do(t, h, "POST", "/records/takeover", `{"name":"api.example.com","type":"AAAA"}`); rec.Code != 200 {
 		t.Fatalf("takeover: %d", rec.Code)
 	}
-	last := f.runs[len(f.runs)-1]
-	if len(last.Takeover) != 1 || last.Takeover[0].Type != "AAAA" {
+	if len(f.takeover) != 1 || f.takeover[0] != (reconcile.Key{Name: "api.example.com", Type: "AAAA"}) {
+		t.Fatalf("saved takeovers = %+v", f.takeover)
+	}
+	if last := f.runs[len(f.runs)-1]; last.Trigger != "take over api.example.com/AAAA" {
 		t.Fatalf("takeover run = %+v", last)
+	}
+	if rec := do(t, h, "DELETE", "/records/takeover?name=api.example.com&type=AAAA", ""); rec.Code != 200 {
+		t.Fatalf("cancel takeover: %d", rec.Code)
+	}
+	if len(f.takeover) != 0 {
+		t.Fatalf("takeover not cancelled: %+v", f.takeover)
+	}
+	if rec := do(t, h, "DELETE", "/records/takeover?type=A", ""); rec.Code != 400 {
+		t.Errorf("cancel without name: code %d, want 400", rec.Code)
 	}
 
 	for _, body := range []string{`{"name":"","type":"A"}`, `{"name":"x.example.com","type":"CNAME"}`, `{bad`} {
