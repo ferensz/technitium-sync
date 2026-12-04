@@ -20,7 +20,7 @@ at the target IP address you configure, and only in the zones you choose.
 * A **settings panel** under **System › Plugins › Technitium DNS Sync**
   tests the connection and lets you pick zones from a list it loads from Technitium.
 
-Requires nginx-ui **3.0.0 or newer**. Tested against Technitium DNS Server **v15**.
+Requires nginx-ui **3.0.9 or newer**. Tested against Technitium DNS Server **v15**.
 The client also sends the token in form data for older Technitium versions.
 
 ## Screenshots
@@ -60,7 +60,7 @@ The client also sends the token in form data for older Technitium versions.
 | Linux | amd64, arm64 (including the official `uozi/nginx-ui` Docker image) |
 | macOS | arm64 (Apple silicon) |
 
-The plugin is a single static Go binary. The browser bundle needs nginx-ui 3.0.0 or newer.
+The plugin is a single static Go binary with a browser bundle.
 
 ## How syncing works
 
