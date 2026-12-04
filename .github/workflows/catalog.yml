@@ -29,10 +29,16 @@ jobs:
         run: python3 scripts/catalog.py --repo "$GITHUB_REPOSITORY"
 
       - name: Validate against the catalog schema
+        # The schema's $id is not a fetchable URL, so its relative
+        # "plugin.schema.json" refs are resolved against local copies.
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/catalog.schema.json" \
-            https://raw.githubusercontent.com/nginxui/plugin-spec/main/schema/catalog.schema.json
-          pipx run check-jsonschema --schemafile "$RUNNER_TEMP/catalog.schema.json" site/v1/index.json
+          dir="$RUNNER_TEMP/schema"
+          mkdir -p "$dir"
+          base=https://raw.githubusercontent.com/nginxui/plugin-spec/main/schema
+          curl -fsSL "$base/plugin.schema.json" -o "$dir/plugin.schema.json"
+          curl -fsSL "$base/catalog.schema.json" | jq 'del(."$id")' > "$dir/catalog.schema.json"
+          pipx run check-jsonschema --base-uri "file://$dir/catalog.schema.json" \
+            --schemafile "$dir/catalog.schema.json" site/v1/index.json
 
       - uses: actions/upload-pages-artifact@v3
         with:
