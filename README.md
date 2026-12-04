@@ -68,7 +68,11 @@ If a site's configuration cannot be read or parsed, its existing records are
    ```
    Unsigned packages need `DeveloperMode = true` in the `[plugin]` section of
    `app.ini`. Signed packages need the publisher key under **Preferences › Plugins ›
-   Trusted Publishers** with community plugins allowed.
+   Trusted Publishers** with community plugins allowed. The release packages are signed
+   under this publisher key:
+   ```
+   RWQY1+yZB0FURi9mvFGhEQ6K1hvBs9tKw3wKewnUOpMkDnQ27mtQT+nB
+   ```
 3. Open the plugin's **Settings** and fill in the form (see below).
 
 ### Technitium API token
