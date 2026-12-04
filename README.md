@@ -1,9 +1,5 @@
 # Technitium DNS Sync
 
-[![Nginx UI plugin](https://plugins.nginxui.com/badge/io.github.ferensz.technitium-sync/status.svg)](https://plugins.nginxui.com/plugins/io.github.ferensz.technitium-sync/)
-[![version](https://plugins.nginxui.com/badge/io.github.ferensz.technitium-sync/version.svg)](https://plugins.nginxui.com/plugins/io.github.ferensz.technitium-sync/)
-[![translations](https://plugins.nginxui.com/badge/io.github.ferensz.technitium-sync/translations.svg)](https://plugins.nginxui.com/plugins/io.github.ferensz.technitium-sync/)
-
 An [nginx-ui](https://github.com/0xJacky/nginx-ui) plugin that keeps a
 [Technitium DNS Server](https://technitium.com/dns/) in step with your sites.
 When a site is added, changed, enabled, disabled or deleted, the plugin creates,
@@ -26,6 +22,36 @@ at the target IP address you configure, and only in the zones you choose.
 
 Requires nginx-ui **3.0.0 or newer**. Tested against Technitium DNS Server **v15**; older
 servers that only accept `?token=` work too.
+
+## Screenshots
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/1-status-dark.png">
+  <img alt="Every record of your enabled sites, with its zone, target and state" src="docs/screenshots/1-status.png">
+</picture>
+
+*Every record of your enabled sites, with its zone, target and state*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/2-conflict-dark.png">
+  <img alt="Take over or ignore a record the plugin did not create" src="docs/screenshots/2-conflict.png">
+</picture>
+
+*Take over or ignore a record the plugin did not create*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/3-preview-dark.png">
+  <img alt="Preview what the next sync would add, update or delete" src="docs/screenshots/3-preview.png">
+</picture>
+
+*Preview what the next sync would add, update or delete*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/4-settings-dark.png">
+  <img alt="Test the connection and pick the managed zones from Technitium" src="docs/screenshots/4-settings.png">
+</picture>
+
+*Test the connection and pick the managed zones from Technitium*
 
 ## Supported platforms
 
