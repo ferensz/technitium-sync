@@ -2,6 +2,19 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.3.1](https://github.com/ferensz/technitium-sync/compare/436facb2218e5285abe7f53851fa6468709e3247..v0.3.1) - 2026-12-04
+#### Bug Fixes
+- (**webapp**) keep record names readable in narrow windows - ([8c8693d](https://github.com/ferensz/technitium-sync/commit/8c8693dd9f02d9fa7a4c7106d2f83b91805e9501)) - [@ferensz](https://github.com/ferensz)
+#### Documentation
+- add marketplace screenshots - ([b70d661](https://github.com/ferensz/technitium-sync/commit/b70d661dc3c971cb0612b7a04c23cd9710ceea38)) - [@ferensz](https://github.com/ferensz)
+- add nginx-ui plugin registry badges to README - ([436facb](https://github.com/ferensz/technitium-sync/commit/436facb2218e5285abe7f53851fa6468709e3247)) - [@ferensz](https://github.com/ferensz)
+#### Build system
+- add make screenshots for the marketplace images - ([c6e17cb](https://github.com/ferensz/technitium-sync/commit/c6e17cb0f85cc205cf62817a32bdaa5578fbaf30)) - [@ferensz](https://github.com/ferensz)
+#### Continuous Integration
+- list the screenshots in the self-hosted catalog - ([ddf9c33](https://github.com/ferensz/technitium-sync/commit/ddf9c336318e3d631073654554df19ed3d61ecef)) - [@ferensz](https://github.com/ferensz)
+
+- - -
+
 ## [v0.3.0](https://github.com/ferensz/technitium-sync/compare/4b7037ea9606000047808d26d0fe14f71164259b..v0.3.0) - 2026-12-04
 #### Features
 - new Technitium-inspired sync icon - ([4b7037e](https://github.com/ferensz/technitium-sync/commit/4b7037ea9606000047808d26d0fe14f71164259b)) - [@ferensz](https://github.com/ferensz)
