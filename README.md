@@ -173,9 +173,9 @@ New conflicts and errors also raise an nginx-ui notification, once per problem.
   trigger an immediate sync.
 * `server_name` values inside `include`d files are not read.
 * Disabled or expiring CNAMEs must be replaced manually in Technitium.
-* In an nginx-ui cluster, every node runs its own plugin. Either install the plugin on
-  one node only, or use the same owner ID and settings on every node. The syncs are
-  idempotent.
+* In an nginx-ui cluster, use one plugin instance to manage any given DNS scope.
+  Point that instance at a node with the full site inventory for that scope.
+  Two nodes sharing an owner ID can delete one another's records if their site inventories differ.
 * Deleting an A or AAAA record in Technitium also deletes a PTR record that points at that name.
 
 ## Development
