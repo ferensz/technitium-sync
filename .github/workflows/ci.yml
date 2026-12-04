@@ -27,6 +27,8 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Lint and pack (unsigned)
         run: make pack
+      - name: Conformance (linux-amd64, as the catalog checks it)
+        run: make conformance
       - uses: actions/upload-artifact@v4
         with:
           name: plugin-package

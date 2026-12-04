@@ -60,6 +60,20 @@ If a site's configuration cannot be read or parsed, its existing records are
 
 ## Installation
 
+### From the marketplace
+
+In nginx-ui open **Plugins › Marketplace › Sources** and add this catalog:
+
+```
+https://ferensz.github.io/technitium-sync/v1/index.json
+```
+
+**Technitium DNS Sync** then shows up in the marketplace as a `community` plugin
+(community plugins must be allowed, which is the default). Installs and updates come
+from there.
+
+### From a package file
+
 1. Download the signed `io.github.ferensz.technitium-sync-<version>.tar.gz` from the
    [GitHub releases](https://github.com/ferensz/technitium-sync/releases) (or build it, see below).
 2. In nginx-ui go to **System › Plugins** and upload the package, or run:
@@ -160,6 +174,11 @@ gh secret set PLUGIN_SIGNING_KEY < ~/keys/technitium-sync/signing.key
 
 To release: bump `version` in `plugin.json` (and `webapp/package.json`), commit, then
 `git tag v0.1.0 && git push origin v0.1.0`.
+
+After publishing, the release workflow rebuilds the marketplace catalog
+(`scripts/catalog.py` → `v1/index.json` on GitHub Pages, `.github/workflows/catalog.yml`)
+from all GitHub releases. To rebuild it by hand, e.g. after editing release notes, run
+`gh workflow run catalog.yml`.
 
 ### End-to-end test and dev stack
 

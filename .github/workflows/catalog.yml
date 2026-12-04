@@ -1,0 +1,49 @@
+name: Catalog
+
+# Builds the nginx-ui plugin catalog (v1/index.json) from the GitHub releases
+# and publishes it on GitHub Pages. Called by the release workflow; can also be
+# started by hand, e.g. after editing a release.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/catalog.py --repo "$GITHUB_REPOSITORY"
+
+      - name: Validate against the catalog schema
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/catalog.schema.json" \
+            https://raw.githubusercontent.com/nginxui/plugin-spec/main/schema/catalog.schema.json
+          pipx run check-jsonschema --schemafile "$RUNNER_TEMP/catalog.schema.json" site/v1/index.json
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}v1/index.json
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

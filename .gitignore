@@ -10,3 +10,4 @@ build/
 out/
 webapp/dist/
 e2e/.env
+site/

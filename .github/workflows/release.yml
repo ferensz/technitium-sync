@@ -39,6 +39,9 @@ jobs:
 
       - run: make test
 
+      - name: Conformance
+        run: make conformance
+
       - name: Pack (signed)
         run: |
           make pack KEY="$RUNNER_TEMP/signing.key"
@@ -51,3 +54,11 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" out/*.tar.gz out/*.sha256 \
             --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+
+  catalog:
+    needs: release
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/catalog.yml
