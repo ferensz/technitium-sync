@@ -1,0 +1,142 @@
+{
+  "id": "io.github.ferensz.technitium-sync",
+  "name": "Technitium DNS Sync",
+  "version": "0.1.0",
+  "description": "Keeps Technitium DNS records in step with the server_name values of the enabled nginx-ui sites: A and AAAA records pointing at your proxy, in the zones you choose.",
+  "icon_path": "webapp/dist/icon.svg",
+  "api_version": 1,
+  "min_nginx_ui_version": "3.0.0",
+  "server": {
+    "executables": {
+      "linux-amd64": "dist/linux-amd64/technitium-sync",
+      "linux-arm64": "dist/linux-arm64/technitium-sync",
+      "darwin-arm64": "dist/darwin-arm64/technitium-sync"
+    },
+    "lifecycle": "resident"
+  },
+  "webapp": {
+    "bundle_path": "webapp/dist/main.js",
+    "style_path": "webapp/dist/style.css",
+    "shared": {
+      "vue": ">=3.5.46 <4",
+      "antdv-next": ">=1.8.3 <2",
+      "@vueuse/core": ">=14.4.0"
+    }
+  },
+  "capabilities": [
+    "http"
+  ],
+  "http": {
+    "listen": "unix"
+  },
+  "permissions": [
+    "sites.read",
+    "nginx.config.read",
+    "network",
+    "kv",
+    "notify"
+  ],
+  "permission_reasons": {
+    "sites.read": "List the sites and whether they are enabled, to know which server names need DNS records.",
+    "nginx.config.read": "Read the site configuration files to extract their server_name values.",
+    "network": "Call the HTTP API of your Technitium DNS Server to create, update and delete records.",
+    "kv": "Remember the zones managed earlier, the ignore list and the conflicts already notified.",
+    "notify": "Tell you about record conflicts and sync errors in the nginx-ui notification center."
+  },
+  "events": [
+    "site.saved",
+    "site.enabled",
+    "site.disabled",
+    "nginx.reloaded"
+  ],
+  "cron": [
+    {
+      "id": "reconcile",
+      "schedule": "@every 5m",
+      "method": "technitiumsync.reconcile"
+    }
+  ],
+  "settings_schema": {
+    "header": "Records are created for the server_name values of enabled sites that fall into the managed zones.",
+    "settings": [
+      {
+        "key": "technitium_url",
+        "type": "text",
+        "display_name": "Technitium URL",
+        "help_text": "Base URL of the Technitium web console, for example http://dns.lan:5380",
+        "required": true
+      },
+      {
+        "key": "api_token",
+        "type": "secret",
+        "display_name": "API token",
+        "help_text": "A Technitium API token of a user with view, modify and delete rights on the managed zones.",
+        "required": true
+      },
+      {
+        "key": "tls_skip_verify",
+        "type": "bool",
+        "display_name": "Skip TLS verification",
+        "help_text": "Accept a self-signed certificate on the Technitium console.",
+        "default": false
+      },
+      {
+        "key": "zones",
+        "type": "list",
+        "display_name": "Managed zones",
+        "help_text": "Primary or Forwarder zones the plugin may write to, for example example.com.",
+        "required": true
+      },
+      {
+        "key": "target_ipv4",
+        "type": "text",
+        "display_name": "Target IPv4 address",
+        "help_text": "A records point here, usually the address of this nginx server.",
+        "required": true
+      },
+      {
+        "key": "target_ipv6",
+        "type": "text",
+        "display_name": "Target IPv6 address",
+        "help_text": "Optional. When set, AAAA records are created as well."
+      },
+      {
+        "key": "ttl",
+        "type": "number",
+        "display_name": "Record TTL (seconds)",
+        "default": 300
+      },
+      {
+        "key": "conflict_policy",
+        "type": "select",
+        "display_name": "When a record already exists",
+        "help_text": "What to do with records the plugin did not create. Per record choices on the status page override this.",
+        "default": "skip",
+        "options": [
+          {
+            "value": "skip",
+            "label": "Leave it and report a conflict"
+          },
+          {
+            "value": "takeover",
+            "label": "Replace it with a managed record"
+          }
+        ]
+      },
+      {
+        "key": "owner_id",
+        "type": "text",
+        "display_name": "Owner ID",
+        "help_text": "Written into the comment of every managed record. Give each nginx-ui instance that writes to the same zones its own ID.",
+        "default": "nginx-ui"
+      },
+      {
+        "key": "dry_run",
+        "type": "bool",
+        "display_name": "Dry run",
+        "help_text": "Plan the changes and show them, without writing to Technitium.",
+        "default": false
+      }
+    ]
+  }
+}

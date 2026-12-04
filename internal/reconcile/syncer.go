@@ -1,0 +1,719 @@
+package reconcile
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nginxui/plugin-sdk-go/protocol"
+
+	"github.com/ferensz/technitium-sync/internal/config"
+	"github.com/ferensz/technitium-sync/internal/servernames"
+	"github.com/ferensz/technitium-sync/internal/technitium"
+)
+
+// Host is the part of the nginx-ui host API the syncer uses.
+type Host interface {
+	Ready() bool
+	Settings() map[string]any
+	SitesList(ctx context.Context) ([]protocol.HostSite, error)
+	NginxConfigGet(ctx context.Context, path string) (string, error)
+	KVGet(ctx context.Context, key string, out any) (bool, error)
+	KVSet(ctx context.Context, key string, value any) error
+	Notify(ctx context.Context, level, title, content string, details any) error
+}
+
+// DNS is the part of the Technitium client the syncer uses.
+type DNS interface {
+	CheckSession(ctx context.Context) (technitium.Session, error)
+	ListZones(ctx context.Context) ([]technitium.Zone, error)
+	ListZoneRecords(ctx context.Context, zone string) ([]technitium.Record, error)
+	Add(ctx context.Context, r technitium.AddRecord) error
+	Update(ctx context.Context, r technitium.UpdateRecord) error
+	Delete(ctx context.Context, r technitium.DeleteRecord) error
+}
+
+// DNSFactory builds a DNS client for a configuration.
+type DNSFactory func(s config.Settings) (DNS, error)
+
+// NewTechnitiumClient is the production DNSFactory.
+func NewTechnitiumClient(s config.Settings) (DNS, error) {
+	return technitium.New(technitium.Options{BaseURL: s.URL, Token: s.Token, InsecureSkipVerify: s.TLSSkipVerify})
+}
+
+// Logger receives progress lines.
+type Logger interface {
+	Infof(format string, args ...any)
+	Warnf(format string, args ...any)
+	Errorf(format string, args ...any)
+}
+
+type nopLogger struct{}
+
+func (nopLogger) Infof(string, ...any)  {}
+func (nopLogger) Warnf(string, ...any)  {}
+func (nopLogger) Errorf(string, ...any) {}
+
+// KV keys.
+const (
+	kvState   = "state"
+	kvIgnored = "ignored"
+)
+
+// maxNotified bounds the fingerprints kept to avoid repeated notifications.
+const maxNotified = 300
+
+type state struct {
+	// Zones are the zones the plugin managed in earlier runs, so records
+	// left in a zone that was removed from the settings are cleaned up.
+	Zones []string `json:"zones"`
+	// Notified are fingerprints of the conflicts and issues already sent
+	// as notifications.
+	Notified []string `json:"notified"`
+	// LastRun is a short summary of the last run.
+	LastRun *runSummary `json:"last_run,omitempty"`
+}
+
+type runSummary struct {
+	RanAt   time.Time      `json:"ran_at"`
+	Trigger string         `json:"trigger"`
+	DryRun  bool           `json:"dry_run"`
+	Counts  map[string]int `json:"counts"`
+	Issues  int            `json:"issues"`
+}
+
+// RunOptions tunes one run.
+type RunOptions struct {
+	// Trigger names what started the run, for the log and the UI.
+	Trigger string
+	// Preview plans without writing, notifying or replacing the last result.
+	Preview bool
+	// Takeover holds one-shot takeovers requested from the UI.
+	Takeover []Key
+}
+
+// Syncer runs reconciles, one at a time.
+type Syncer struct {
+	host     Host
+	newDNS   DNSFactory
+	log      Logger
+	now      func() time.Time
+	debounce time.Duration
+
+	runMu sync.Mutex
+	kvMu  sync.Mutex
+
+	resMu sync.RWMutex
+	last  *Result
+
+	trigger chan string
+}
+
+// Option configures a Syncer.
+type Option func(*Syncer)
+
+// WithLogger sets the logger.
+func WithLogger(l Logger) Option { return func(s *Syncer) { s.log = l } }
+
+// WithDebounce sets how long triggers are collected before a run starts.
+func WithDebounce(d time.Duration) Option { return func(s *Syncer) { s.debounce = d } }
+
+// WithClock replaces time.Now (tests).
+func WithClock(now func() time.Time) Option { return func(s *Syncer) { s.now = now } }
+
+// NewSyncer builds a Syncer.
+func NewSyncer(host Host, newDNS DNSFactory, opts ...Option) *Syncer {
+	s := &Syncer{
+		host:     host,
+		newDNS:   newDNS,
+		log:      nopLogger{},
+		now:      time.Now,
+		debounce: 2 * time.Second,
+		trigger:  make(chan string, 1),
+	}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
+}
+
+// Last returns the result of the last applied run, nil before the first.
+func (s *Syncer) Last() *Result {
+	s.resMu.RLock()
+	defer s.resMu.RUnlock()
+	return s.last
+}
+
+// Trigger asks the background loop for a run. Triggers that arrive while one
+// is pending are merged into it.
+func (s *Syncer) Trigger(reason string) {
+	select {
+	case s.trigger <- reason:
+	default:
+	}
+}
+
+// Loop waits until the host is ready, runs once, then serves triggers until
+// ctx ends.
+func (s *Syncer) Loop(ctx context.Context) {
+	for !s.host.Ready() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	s.Trigger("startup")
+
+	for {
+		var reasons []string
+		select {
+		case <-ctx.Done():
+			return
+		case r := <-s.trigger:
+			reasons = append(reasons, r)
+		}
+
+		timer := time.NewTimer(s.debounce)
+	collect:
+		for {
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case r := <-s.trigger:
+				if !slices.Contains(reasons, r) {
+					reasons = append(reasons, r)
+				}
+			case <-timer.C:
+				break collect
+			}
+		}
+
+		runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		if _, err := s.Run(runCtx, RunOptions{Trigger: strings.Join(reasons, ", ")}); err != nil {
+			s.log.Errorf("sync failed: %v", err)
+		}
+		cancel()
+	}
+}
+
+// errAborted marks a run that stopped before planning; the Result explains why.
+var errAborted = errors.New("sync aborted")
+
+// Run performs one reconcile and returns its result. The error is non nil
+// when the run could not plan at all; the result then carries the issues.
+func (s *Syncer) Run(ctx context.Context, opts RunOptions) (*Result, error) {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+
+	start := s.now()
+	res := &Result{RanAt: start, Trigger: opts.Trigger, Preview: opts.Preview, Counts: map[string]int{}}
+	err := s.run(ctx, opts, res)
+	res.DurationMs = s.now().Sub(start).Milliseconds()
+	finish(res)
+
+	if !opts.Preview {
+		s.afterRun(ctx, res)
+		s.resMu.Lock()
+		s.last = res
+		s.resMu.Unlock()
+		s.log.Infof("sync (%s) done: %s", opts.Trigger, summarize(res))
+	}
+	return res, err
+}
+
+func (s *Syncer) run(ctx context.Context, opts RunOptions, res *Result) error {
+	if !s.host.Ready() {
+		res.Issues = append(res.Issues, Issue{Kind: IssueHost, Severity: SeverityError, Message: "nginx-ui is not ready yet"})
+		return errAborted
+	}
+
+	cfg, err := config.Parse(s.host.Settings())
+	if err != nil {
+		for _, e := range splitErrors(err) {
+			res.Issues = append(res.Issues, Issue{Kind: IssueConfig, Severity: SeverityError, Message: e})
+		}
+		return errAborted
+	}
+	res.DryRun = cfg.DryRun || opts.Preview
+	res.Settings = &SettingsSummary{
+		URL: cfg.URL, Zones: cfg.Zones, TargetIPv4: cfg.TargetIPv4, TargetIPv6: cfg.TargetIPv6,
+		TTL: cfg.TTL, ConflictPolicy: cfg.ConflictPolicy, OwnerID: cfg.OwnerID, DryRun: cfg.DryRun,
+	}
+
+	dns, err := s.newDNS(cfg)
+	if err != nil {
+		res.Issues = append(res.Issues, Issue{Kind: IssueConfig, Severity: SeverityError, Message: err.Error()})
+		return errAborted
+	}
+
+	// Zones: which configured zones exist and can be written.
+	allZones, err := dns.ListZones(ctx)
+	if err != nil {
+		res.Issues = append(res.Issues, Issue{Kind: IssueAPI, Severity: SeverityError, Message: "list zones: " + err.Error()})
+		return errAborted
+	}
+	zoneByName := map[string]technitium.Zone{}
+	for _, z := range allZones {
+		zoneByName[z.Name] = z
+	}
+	configured := map[string]bool{}
+	for _, z := range cfg.Zones {
+		configured[z] = true
+	}
+
+	var infos []ZoneInfo
+	var managed []string
+	for _, z := range allZones {
+		if z.Name == "" {
+			continue
+		}
+		info := ZoneInfo{Name: z.Name}
+		if configured[z.Name] {
+			if z.Writable() {
+				info.Managed = true
+				managed = append(managed, z.Name)
+			} else {
+				info.Reason = fmt.Sprintf("%s zones cannot be written", z.Type)
+			}
+		}
+		infos = append(infos, info)
+	}
+	for _, name := range cfg.Zones {
+		z, ok := zoneByName[name]
+		check := ZoneCheck{Zone: name, Status: ZoneOK}
+		switch {
+		case !ok:
+			check.Status = ZoneMissing
+			check.Message = "the zone does not exist on the Technitium server"
+		case !z.Writable():
+			check.Status, check.Type = ZoneNotWritable, z.Type
+			check.Message = fmt.Sprintf("%s zones cannot be written; use a Primary or Forwarder zone", z.Type)
+		default:
+			check.Type, check.Disabled = z.Type, z.Disabled
+			if z.Disabled {
+				check.Message = "the zone is disabled in Technitium"
+			}
+		}
+		if check.Status != ZoneOK {
+			res.Issues = append(res.Issues, Issue{Kind: IssueZone, Severity: SeverityWarning, Name: name, Message: fmt.Sprintf("zone %s: %s", name, check.Message)})
+		}
+		res.ZoneChecks = append(res.ZoneChecks, check)
+	}
+
+	// Sites: the names of every enabled site.
+	sites, err := s.host.SitesList(ctx)
+	if err != nil {
+		res.Issues = append(res.Issues, Issue{Kind: IssueHost, Severity: SeverityError, Message: "list sites: " + err.Error()})
+		return errAborted
+	}
+	var siteNames []SiteNames
+	keepSites := map[string]bool{}
+	for _, site := range sites {
+		if site.Status != "enabled" && site.Status != "maintenance" {
+			continue
+		}
+		content, err := s.host.NginxConfigGet(ctx, site.ConfigFile)
+		if err != nil {
+			keepSites[site.Name] = true
+			res.Issues = append(res.Issues, Issue{Kind: IssueParse, Severity: SeverityWarning, Site: site.Name,
+				Message: fmt.Sprintf("read %s: %v; its records are kept", site.ConfigFile, err)})
+			continue
+		}
+		ex, err := servernames.Extract(content)
+		if err != nil {
+			keepSites[site.Name] = true
+			res.Issues = append(res.Issues, Issue{Kind: IssueParse, Severity: SeverityWarning, Site: site.Name,
+				Message: fmt.Sprintf("site %s: %v; its records are kept", site.Name, err)})
+			continue
+		}
+		siteNames = append(siteNames, SiteNames{Site: site.Name, Names: ex.Names})
+	}
+
+	desired, outOfScope, dupIssues := BuildDesired(siteNames, infos, cfg.TargetIPv4, cfg.TargetIPv6)
+	res.Issues = append(res.Issues, dupIssues...)
+
+	st := s.loadState(ctx)
+	ignored := s.loadIgnored(ctx)
+
+	// Records: managed zones plus earlier managed zones that still exist.
+	toRead := slices.Clone(managed)
+	for _, z := range st.Zones {
+		if zi, ok := zoneByName[z]; ok && zi.Writable() && !slices.Contains(toRead, z) {
+			toRead = append(toRead, z)
+		}
+	}
+	slices.Sort(toRead)
+	records := map[string][]technitium.Record{}
+	unreadable := map[string]bool{}
+	for _, z := range toRead {
+		recs, err := dns.ListZoneRecords(ctx, z)
+		if err != nil {
+			unreadable[z] = true
+			res.Issues = append(res.Issues, Issue{Kind: IssueAPI, Severity: SeverityError, Name: z, Message: fmt.Sprintf("read zone %s: %v", z, err)})
+			for i := range res.ZoneChecks {
+				if res.ZoneChecks[i].Zone == z {
+					res.ZoneChecks[i].Status = ZoneUnreadable
+					res.ZoneChecks[i].Message = err.Error()
+				}
+			}
+			continue
+		}
+		records[z] = recs
+	}
+
+	takeover := map[Key]bool{}
+	for _, k := range opts.Takeover {
+		takeover[k] = true
+	}
+	plan := BuildPlan(PlanInput{
+		Desired:         desired,
+		Records:         records,
+		UnreadableZones: unreadable,
+		OwnerID:         cfg.OwnerID,
+		TTL:             cfg.TTL,
+		TakeoverAll:     cfg.ConflictPolicy == config.PolicyTakeover,
+		Takeover:        takeover,
+		Ignored:         ignored,
+		KeepSites:       keepSites,
+	})
+	res.Rows = append(plan.Rows, outOfScope...)
+	res.Changes = plan.Changes
+
+	if !res.DryRun {
+		s.apply(ctx, dns, res)
+	}
+
+	if !opts.Preview {
+		// Remember the managed zones, and keep earlier ones only while they
+		// still hold records of ours.
+		next := slices.Clone(managed)
+		for _, z := range st.Zones {
+			if slices.Contains(next, z) {
+				continue
+			}
+			if _, exists := zoneByName[z]; !exists {
+				continue
+			}
+			if unreadable[z] || res.DryRun || pendingIn(res.Changes, z) {
+				next = append(next, z)
+			}
+		}
+		slices.Sort(next)
+		st.Zones = next
+		s.saveStateZones(ctx, next)
+	}
+	return nil
+}
+
+// pendingIn reports whether a change for zone was not applied.
+func pendingIn(changes []Change, zone string) bool {
+	for _, c := range changes {
+		if c.Zone == zone && c.Status != ChangeApplied {
+			return true
+		}
+	}
+	return false
+}
+
+// apply writes the planned changes in order. A failure in one RRset skips the
+// rest of that RRset but not the others.
+func (s *Syncer) apply(ctx context.Context, dns DNS, res *Result) {
+	failed := map[string]bool{}
+	for i := range res.Changes {
+		c := &res.Changes[i]
+		if failed[c.group] {
+			c.Status = ChangeSkipped
+			continue
+		}
+		var err error
+		switch c.Kind {
+		case ChangeAdd:
+			err = dns.Add(ctx, technitium.AddRecord{Zone: c.Zone, Domain: c.Name, Type: c.Type, Value: c.Value, TTL: c.TTL, Comments: c.comments})
+		case ChangeUpdate:
+			err = dns.Update(ctx, technitium.UpdateRecord{Zone: c.Zone, Domain: c.Name, Type: c.Type, OldValue: c.OldValue, NewValue: c.Value, TTL: c.TTL, Comments: c.comments})
+		case ChangeDelete:
+			err = dns.Delete(ctx, technitium.DeleteRecord{Zone: c.Zone, Domain: c.Name, Type: c.Type, Value: c.OldValue})
+		}
+		if err != nil {
+			c.Status, c.Error = ChangeFailed, err.Error()
+			failed[c.group] = true
+			res.Issues = append(res.Issues, Issue{Kind: IssueApply, Severity: SeverityError, Name: c.Name, Site: c.Site,
+				Message: fmt.Sprintf("%s %s %s: %v", c.Kind, c.Type, c.Name, err)})
+			s.log.Warnf("%s %s %s in %s failed: %v", c.Kind, c.Type, c.Name, c.Zone, err)
+			continue
+		}
+		c.Status = ChangeApplied
+		s.log.Infof("%s %s %s in %s (%s) %s", c.Kind, c.Type, c.Name, c.Zone, c.Reason, changeValue(c))
+	}
+}
+
+func changeValue(c *Change) string {
+	switch {
+	case c.Kind == ChangeUpdate && c.OldValue != c.Value:
+		return c.OldValue + " -> " + c.Value
+	case c.Kind == ChangeDelete:
+		return c.OldValue
+	default:
+		return c.Value
+	}
+}
+
+// finish derives the row states from the change statuses and counts them.
+func finish(res *Result) {
+	type agg struct {
+		planned, applied, failed int
+		kinds                    []ChangeKind
+		takeover                 bool
+		err                      string
+	}
+	byRow := map[int]*agg{}
+	for _, c := range res.Changes {
+		a := byRow[c.row]
+		if a == nil {
+			a = &agg{}
+			byRow[c.row] = a
+		}
+		switch c.Status {
+		case ChangePlanned:
+			a.planned++
+		case ChangeApplied:
+			a.applied++
+		case ChangeFailed, ChangeSkipped:
+			a.failed++
+			if c.Error != "" && a.err == "" {
+				a.err = c.Error
+			}
+		}
+		a.kinds = append(a.kinds, c.Kind)
+		if strings.HasPrefix(c.Reason, "take over") {
+			a.takeover = true
+		}
+	}
+	for idx, a := range byRow {
+		if idx < 0 || idx >= len(res.Rows) {
+			continue
+		}
+		r := &res.Rows[idx]
+		switch {
+		case a.failed > 0:
+			r.State = StateError
+			r.Message = a.err
+		case a.planned > 0:
+			r.State = StatePending
+		case a.takeover:
+			r.State = StateTakenOver
+		case slices.Contains(a.kinds, ChangeAdd):
+			r.State = StateCreated
+		case slices.Contains(a.kinds, ChangeUpdate):
+			r.State = StateUpdated
+		default:
+			r.State = StateDeleted
+		}
+	}
+	for _, r := range res.Rows {
+		res.Counts[r.State]++
+	}
+	if res.ZoneChecks == nil {
+		res.ZoneChecks = []ZoneCheck{}
+	}
+	if res.Rows == nil {
+		res.Rows = []Row{}
+	}
+	if res.Changes == nil {
+		res.Changes = []Change{}
+	}
+	if res.Issues == nil {
+		res.Issues = []Issue{}
+	}
+}
+
+func summarize(res *Result) string {
+	keys := make([]string, 0, len(res.Counts))
+	for k := range res.Counts {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	parts := make([]string, 0, len(keys)+1)
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, res.Counts[k]))
+	}
+	if len(res.Issues) > 0 {
+		parts = append(parts, fmt.Sprintf("issues=%d", len(res.Issues)))
+	}
+	if res.DryRun {
+		parts = append(parts, "dry-run")
+	}
+	if len(parts) == 0 {
+		return "nothing to do"
+	}
+	return strings.Join(parts, " ")
+}
+
+// afterRun persists the summary and notifies about new conflicts and issues.
+func (s *Syncer) afterRun(ctx context.Context, res *Result) {
+	s.kvMu.Lock()
+	defer s.kvMu.Unlock()
+
+	var st state
+	if _, err := s.host.KVGet(ctx, kvState, &st); err != nil {
+		s.log.Warnf("read state: %v", err)
+	}
+
+	var current []string
+	var fresh []string
+	known := map[string]bool{}
+	for _, f := range st.Notified {
+		known[f] = true
+	}
+	add := func(fp, line string) {
+		if slices.Contains(current, fp) {
+			return
+		}
+		current = append(current, fp)
+		if !known[fp] {
+			fresh = append(fresh, line)
+		}
+	}
+	for _, r := range res.Rows {
+		if r.State == StateConflict {
+			add("conflict:"+r.Name+"/"+r.Type, fmt.Sprintf("Conflict: %s %s already has an unmanaged record (%s)", r.Type, r.Name, strings.Join(r.Actual, ", ")))
+		}
+	}
+	for _, is := range res.Issues {
+		add("issue:"+is.Kind+":"+is.Message, is.Message)
+	}
+
+	if len(fresh) > 0 {
+		level := "warning"
+		for _, is := range res.Issues {
+			if is.Severity == SeverityError {
+				level = "error"
+			}
+		}
+		content := fresh[0]
+		if len(fresh) > 1 {
+			content = fmt.Sprintf("%s (and %d more, see DNS > Technitium Sync)", fresh[0], len(fresh)-1)
+		}
+		if err := s.host.Notify(ctx, level, "Technitium DNS Sync", content, fresh); err != nil {
+			s.log.Warnf("notify: %v", err)
+		}
+	}
+
+	if len(current) > maxNotified {
+		current = current[:maxNotified]
+	}
+	st.Notified = current
+	st.LastRun = &runSummary{RanAt: res.RanAt, Trigger: res.Trigger, DryRun: res.DryRun, Counts: res.Counts, Issues: len(res.Issues)}
+	if err := s.host.KVSet(ctx, kvState, st); err != nil {
+		s.log.Warnf("write state: %v", err)
+	}
+}
+
+func (s *Syncer) loadState(ctx context.Context) state {
+	s.kvMu.Lock()
+	defer s.kvMu.Unlock()
+	var st state
+	if _, err := s.host.KVGet(ctx, kvState, &st); err != nil {
+		s.log.Warnf("read state: %v", err)
+	}
+	return st
+}
+
+func (s *Syncer) saveStateZones(ctx context.Context, zones []string) {
+	s.kvMu.Lock()
+	defer s.kvMu.Unlock()
+	var st state
+	if _, err := s.host.KVGet(ctx, kvState, &st); err != nil {
+		s.log.Warnf("read state: %v", err)
+	}
+	st.Zones = zones
+	if err := s.host.KVSet(ctx, kvState, st); err != nil {
+		s.log.Warnf("write state: %v", err)
+	}
+}
+
+func (s *Syncer) loadIgnored(ctx context.Context) map[Key]bool {
+	keys, err := s.Ignored(ctx)
+	if err != nil {
+		s.log.Warnf("read ignore list: %v", err)
+	}
+	out := make(map[Key]bool, len(keys))
+	for _, k := range keys {
+		out[k] = true
+	}
+	return out
+}
+
+// Ignored returns the ignore list.
+func (s *Syncer) Ignored(ctx context.Context) ([]Key, error) {
+	s.kvMu.Lock()
+	defer s.kvMu.Unlock()
+	var keys []Key
+	if _, err := s.host.KVGet(ctx, kvIgnored, &keys); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+// SetIgnored adds key to or removes it from the ignore list.
+func (s *Syncer) SetIgnored(ctx context.Context, key Key, ignore bool) error {
+	s.kvMu.Lock()
+	defer s.kvMu.Unlock()
+	var keys []Key
+	if _, err := s.host.KVGet(ctx, kvIgnored, &keys); err != nil {
+		return err
+	}
+	idx := slices.Index(keys, key)
+	switch {
+	case ignore && idx < 0:
+		keys = append(keys, key)
+	case !ignore && idx >= 0:
+		keys = slices.Delete(keys, idx, idx+1)
+	default:
+		return nil
+	}
+	slices.SortFunc(keys, compareKeys)
+	return s.host.KVSet(ctx, kvIgnored, keys)
+}
+
+// CheckConnection tests a URL and token, falling back to the saved token
+// when token is empty or the redaction placeholder, and lists the zones.
+func (s *Syncer) CheckConnection(ctx context.Context, url, token string, skipVerify bool) (technitium.Session, []technitium.Zone, error) {
+	token = strings.TrimSpace(token)
+	if token == "" || token == config.RedactedSecret {
+		saved, _ := s.host.Settings()[config.KeyToken].(string)
+		token = saved
+	}
+	if err := config.ValidateURL(strings.TrimSpace(url)); err != nil {
+		return technitium.Session{}, nil, err
+	}
+	dns, err := s.newDNS(config.Settings{URL: strings.TrimSpace(url), Token: token, TLSSkipVerify: skipVerify})
+	if err != nil {
+		return technitium.Session{}, nil, err
+	}
+	sess, err := dns.CheckSession(ctx)
+	if err != nil {
+		return technitium.Session{}, nil, err
+	}
+	zones, err := dns.ListZones(ctx)
+	if err != nil {
+		return sess, nil, err
+	}
+	return sess, zones, nil
+}
+
+func splitErrors(err error) []string {
+	var out []string
+	for line := range strings.SplitSeq(err.Error(), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			out = append(out, line)
+		}
+	}
+	return out
+}

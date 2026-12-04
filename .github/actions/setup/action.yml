@@ -1,0 +1,35 @@
+name: Setup toolchain
+description: Go, Node and the nginx-ui CLI used by the Makefile
+inputs:
+  nginx-ui-version:
+    description: nginx-ui release that provides the plugin CLI
+    default: v3.0.9
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: go.mod
+        cache-dependency-path: go.sum
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+        cache: npm
+        cache-dependency-path: webapp/package-lock.json
+
+    - name: Install nginx-ui CLI
+      shell: bash
+      env:
+        VERSION: ${{ inputs.nginx-ui-version }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/nginx-ui"
+        mkdir -p "$dir/bin"
+        cd "$dir"
+        gh release download "$VERSION" -R 0xJacky/nginx-ui -p 'nginx-ui-linux-64.tar.gz' -p 'nginx-ui-linux-64.tar.gz.digest'
+        echo "$(cat nginx-ui-linux-64.tar.gz.digest)  nginx-ui-linux-64.tar.gz" | sha512sum -c -
+        tar xzf nginx-ui-linux-64.tar.gz -C bin nginx-ui
+        echo "$dir/bin" >> "$GITHUB_PATH"
+        "$dir/bin/nginx-ui" --version

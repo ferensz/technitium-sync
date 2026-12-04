@@ -1,0 +1,197 @@
+# Technitium DNS Sync
+
+An [nginx-ui](https://github.com/0xJacky/nginx-ui) plugin that keeps a
+[Technitium DNS Server](https://technitium.com/dns/) in step with your sites.
+When a site is added, changed, enabled, disabled or deleted, the plugin creates,
+updates or removes DNS records for its `server_name` values. The records point
+at the target IP address you configure, and only in the zones you choose.
+
+* **A records** point at a target IPv4 address. If you also set an IPv6 address, the plugin adds **AAAA** records.
+* Only **enabled** sites (and sites in maintenance mode) get records. Disabling or deleting a site removes its records.
+* `www.example.com`, wildcard `*.example.com` and `.example.com` (which means
+  `example.com` plus `*.example.com`) are supported. Regex names, `_`,
+  `localhost`, IP addresses and names outside the managed zones are skipped.
+* The plugin only touches records it created. It tags them in the Technitium record comment
+  (`managed-by=nginx-ui-technitium-sync; owner=<owner id>; site=<site>`).
+  Records you created by hand are left alone unless you tell the plugin to take them over.
+* A **status page** under **DNS › Technitium Sync** shows every record, what
+  the next sync would change, and any conflicts or errors. From there you can sync now,
+  take over a conflicting record, or ignore a name.
+* A **settings panel** under **System › Plugins › Technitium DNS Sync**
+  tests the connection and lets you pick zones from a list it loads from Technitium.
+
+Requires nginx-ui **3.0.0 or newer**. Tested against Technitium DNS Server **v15**; older
+servers that only accept `?token=` work too.
+
+## Supported platforms
+
+| OS | Architectures |
+|---|---|
+| Linux | amd64, arm64 (including the official `uozi/nginx-ui` Docker image) |
+| macOS | arm64 (Apple silicon) |
+
+The plugin is a single static Go binary. The browser bundle needs nginx-ui 3.0.0 or newer.
+
+## How syncing works
+
+The plugin never stores records itself. Every sync is a full comparison:
+
+1. It lists the sites (`sites.read`), keeps the enabled ones, reads each
+   configuration file (`nginx.config.read`) and extracts every `server_name`.
+2. Each name is mapped to the closest Technitium zone. Names whose closest zone is
+   not one of your managed zones are shown as *Not managed* and get no record.
+3. It reads the A, AAAA and CNAME records of the managed zones and compares:
+   * a missing record is **added**;
+   * a managed record with the wrong address is **updated**;
+   * a managed record no enabled site needs any more is **deleted**;
+   * a record the plugin did not create is a **conflict**. Depending on the
+     conflict policy and your per-record choices, it is left alone (the default) or replaced.
+
+Syncs run:
+* 2 seconds after nginx-ui reports `site.saved`, `site.enabled`, `site.disabled` or `nginx.reloaded`. Bursts of events are merged into one sync.
+* when the settings change, and when the plugin starts;
+* every 5 minutes. This catches what nginx-ui sends no event for: site deletes and
+  renames, edits made in the raw config editor, and changes made while the plugin was stopped;
+* when you click **Sync now**.
+
+Every record in a zone you remove from the settings is cleaned up on the next sync.
+If a site's configuration cannot be read or parsed, its existing records are
+**kept** rather than deleted.
+
+## Installation
+
+1. Download the signed `io.github.ferensz.technitium-sync-<version>.tar.gz` from the
+   [GitHub releases](https://github.com/ferensz/technitium-sync/releases) (or build it, see below).
+2. In nginx-ui go to **System › Plugins** and upload the package, or run:
+   ```sh
+   nginx-ui plugin install io.github.ferensz.technitium-sync-0.1.0.tar.gz --enable --approve-permissions
+   ```
+   Unsigned packages need `DeveloperMode = true` in the `[plugin]` section of
+   `app.ini`. Signed packages need the publisher key under **Preferences › Plugins ›
+   Trusted Publishers** with community plugins allowed.
+3. Open the plugin's **Settings** and fill in the form (see below).
+
+### Technitium API token
+
+Create a dedicated user and give it the least privileges that work:
+
+1. In Technitium, open **Administration › Users** and add a user, for example `nginx-ui-sync`.
+2. Under **Administration › Permissions › Zones**, give that user (or a group) **View**,
+   **Modify** and **Delete**. Alternatively, grant these per zone in each managed zone's permissions.
+3. Log in as that user and create a token under **Administration › Sessions ›
+   Create Token**, or create it as an admin for that user.
+
+Records can only be written to **Primary** and **Forwarder** zones. The settings
+panel marks other zones and does not let you select them.
+
+## Settings
+
+| Setting | Default | Notes |
+|---|---|---|
+| Technitium URL | — | Base URL of the web console, e.g. `http://dns.lan:5380` |
+| API token | — | Stored as a secret. It is never sent back to the browser. |
+| Accept a self-signed certificate | off | Skips TLS verification for the console URL |
+| Managed zones | — | The zones the plugin may write to |
+| Target IPv4 address | — | A records point here |
+| Target IPv6 address | empty | Optional; adds AAAA records |
+| TTL | 300 | Seconds |
+| When a record already exists | leave it | Or *replace it*. Per-record choices on the status page override this. |
+| Owner ID | `nginx-ui` | Written into the comment of each record. Give each nginx-ui instance that writes to the same zones its own ID. |
+| Dry run | off | Plan and show the changes, write nothing. Recommended for the first sync. |
+
+## Status page
+
+**DNS › Technitium Sync** shows:
+
+* the last sync, counters by state, the target addresses, and whether each managed zone exists and can be written;
+* a table of every record with its zone, site, target address, current value and state;
+* **Preview**, which lists what the next sync would add, update or delete without writing anything,
+  and **Sync now**;
+* for a **conflict**: **Take over** replaces the existing record once, even when the
+  global policy is *leave it*. **Ignore** makes the plugin leave that name alone for good.
+  For an **ignored** name, **Stop ignoring** undoes it.
+
+New conflicts and errors also raise an nginx-ui notification, once per problem.
+
+## Limitations
+
+* nginx-ui sends no event when a site is deleted or renamed, or when a file is saved
+  in the raw config editor. Those changes are picked up by the 5-minute sync.
+  Deleting an enabled site is not possible in nginx-ui; the disable that has to come first does
+  trigger an immediate sync.
+* `server_name` values inside `include`d files are not read.
+* In an nginx-ui cluster, every node runs its own plugin. Either install the plugin on
+  one node only, or use the same owner ID and settings on every node. The syncs are
+  idempotent.
+* Deleting an A or AAAA record in Technitium also deletes a PTR record that points at that name.
+
+## Development
+
+Requirements: Go 1.27+, Node 24+, the `nginx-ui` CLI (`brew install 0xjacky/tools/nginx-ui`)
+for lint, conformance and packing, and Docker for the end-to-end test.
+
+```sh
+make test          # go vet + go test -race, vue-tsc
+make build web     # binaries for linux/amd64, linux/arm64, darwin/arm64 + browser bundle
+make lint          # nginx-ui plugin lint on the staged package
+make conformance   # nginx-ui plugin conformance against this platform's binary
+make pack          # out/io.github.ferensz.technitium-sync-<version>.tar.gz (KEY=signing.key to sign)
+```
+
+### Releases
+
+CI (`.github/workflows/ci.yml`) runs the tests, lint/pack and the end-to-end test on every
+push to `main` and every pull request. Pushing a tag `vX.Y.Z` that matches the `version` in
+`plugin.json` runs `.github/workflows/release.yml`, which packs a **signed** package and
+publishes it with a SHA-256 checksum as a GitHub release.
+
+One-time setup: create the keys outside the repository, commit the public certificate and
+store the signing key as a repository secret (the primary key stays offline):
+
+```sh
+nginx-ui plugin key init --id io.github.ferensz.technitium-sync --out ~/keys/technitium-sync
+cp ~/keys/technitium-sync/plugin.signer ~/keys/technitium-sync/plugin.signer.minisig .
+gh secret set PLUGIN_SIGNING_KEY < ~/keys/technitium-sync/signing.key
+```
+
+To release: bump `version` in `plugin.json` (and `webapp/package.json`), commit, then
+`git tag v0.1.0 && git push origin v0.1.0`.
+
+### End-to-end test and dev stack
+
+Everything runs in Docker (`e2e/compose.yml`); nothing else is installed on the host:
+* `technitium/dns-server:15.6.2`, API on <http://127.0.0.1:15380>, DNS on 127.0.0.1:15353/udp;
+* `uozi/nginx-ui:v3.0.9`, which includes nginx, on <http://127.0.0.1:19080>, with developer mode
+  and uploads on.
+
+```sh
+make e2e       # pack, start the stack, install the plugin, run the scenarios, tear down
+make dev-up    # pack, start the stack, install and configure the plugin, leave it running
+make dev-down  # remove the stack and its volumes
+```
+
+The scenarios cover:
+* a new site getting records, and editing `server_name`;
+* changing the IPv4 target and setting and clearing IPv6;
+* a conflict, Ignore, Stop ignoring and Take over;
+* the preview;
+* disabling and deleting the site.
+
+The generated admin passwords are kept in `e2e/.env`, which is git-ignored.
+
+Project layout:
+
+```
+cmd/technitium-sync    plugin process: SDK wiring, events, cron method, http capability
+internal/technitium    Technitium HTTP API client
+internal/servernames   server_name extraction (gonginx) and normalisation
+internal/config        settings parsing and validation
+internal/reconcile     desired state, pure planner, syncer (apply, KV state, notifications)
+internal/httpapi       JSON API used by the browser bundle
+webapp/                Vue 3 + antdv-next bundle: status page and settings panel
+e2e/                   Docker stack and end-to-end test
+```
+
+## License
+
+AGPL-3.0, the license of the nginx-ui plugin SDKs this plugin is built on. See [LICENSE](LICENSE).

@@ -1,0 +1,23 @@
+{
+  "name": "technitium-sync-webapp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite build --watch",
+    "build": "vite build && node scripts/merge-manifest.mjs",
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "dependencies": {
+    "@nginxui/plugin-sdk": "^0.1.2"
+  },
+  "devDependencies": {
+    "@antdv-next/icons": "1.1.2",
+    "@vitejs/plugin-vue": "^6.0.11",
+    "antdv-next": "1.8.3",
+    "typescript": "5.9.3",
+    "vite": "^7.0.0",
+    "vue": "3.5.46",
+    "vue-tsc": "3.3.13"
+  }
+}

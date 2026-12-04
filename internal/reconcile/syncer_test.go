@@ -1,0 +1,395 @@
+package reconcile
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nginxui/plugin-sdk-go/protocol"
+
+	"github.com/ferensz/technitium-sync/internal/config"
+	"github.com/ferensz/technitium-sync/internal/technitium"
+)
+
+// fakeHost is an in-memory nginx-ui host.
+type fakeHost struct {
+	mu       sync.Mutex
+	settings map[string]any
+	sites    []protocol.HostSite
+	files    map[string]string
+	kv       map[string]json.RawMessage
+	notes    []string
+}
+
+func newFakeHost() *fakeHost {
+	return &fakeHost{
+		settings: map[string]any{
+			config.KeyURL:        "http://dns.test:5380",
+			config.KeyToken:      "tok",
+			config.KeyZones:      []any{"example.com"},
+			config.KeyTargetIPv4: "10.0.0.1",
+		},
+		files: map[string]string{},
+		kv:    map[string]json.RawMessage{},
+	}
+}
+
+func (h *fakeHost) addSite(name, status, content string) {
+	h.sites = append(h.sites, protocol.HostSite{Name: name, Status: status, ConfigFile: "sites-available/" + name})
+	h.files["sites-available/"+name] = content
+}
+
+func (h *fakeHost) Ready() bool { return true }
+func (h *fakeHost) Settings() map[string]any {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.settings
+}
+func (h *fakeHost) SitesList(context.Context) ([]protocol.HostSite, error) { return h.sites, nil }
+func (h *fakeHost) NginxConfigGet(_ context.Context, path string) (string, error) {
+	c, ok := h.files[path]
+	if !ok {
+		return "", errors.New("no such configuration file")
+	}
+	return c, nil
+}
+func (h *fakeHost) KVGet(_ context.Context, key string, out any) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	raw, ok := h.kv[key]
+	if !ok {
+		return false, nil
+	}
+	return true, json.Unmarshal(raw, out)
+}
+func (h *fakeHost) KVSet(_ context.Context, key string, v any) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	raw, err := json.Marshal(v)
+	h.kv[key] = raw
+	return err
+}
+func (h *fakeHost) Notify(_ context.Context, level, title, content string, _ any) error {
+	h.notes = append(h.notes, level+": "+content)
+	return nil
+}
+
+// fakeDNS is an in-memory Technitium server.
+type fakeDNS struct {
+	zones   []technitium.Zone
+	records map[string][]technitium.Record
+	calls   []string
+	failOn  string
+}
+
+func newFakeDNS(zones ...string) *fakeDNS {
+	f := &fakeDNS{records: map[string][]technitium.Record{}}
+	for _, z := range zones {
+		f.zones = append(f.zones, technitium.Zone{Name: z, Type: "Primary"})
+	}
+	return f
+}
+
+func (f *fakeDNS) CheckSession(context.Context) (technitium.Session, error) {
+	return technitium.Session{Username: "sync", Version: "15.6.2"}, nil
+}
+func (f *fakeDNS) ListZones(context.Context) ([]technitium.Zone, error) { return f.zones, nil }
+func (f *fakeDNS) ListZoneRecords(_ context.Context, z string) ([]technitium.Record, error) {
+	return slices.Clone(f.records[z]), nil
+}
+func (f *fakeDNS) Add(_ context.Context, r technitium.AddRecord) error {
+	f.calls = append(f.calls, fmt.Sprintf("add %s %s %s", r.Type, r.Domain, r.Value))
+	if f.failOn != "" && strings.Contains(r.Domain, f.failOn) {
+		return errors.New("boom")
+	}
+	f.records[r.Zone] = append(f.records[r.Zone], technitium.Record{Name: r.Domain, Type: r.Type, TTL: r.TTL, Comments: r.Comments, RData: technitium.RData{IPAddress: r.Value}})
+	return nil
+}
+func (f *fakeDNS) Update(_ context.Context, r technitium.UpdateRecord) error {
+	f.calls = append(f.calls, fmt.Sprintf("update %s %s %s->%s", r.Type, r.Domain, r.OldValue, r.NewValue))
+	for i, rec := range f.records[r.Zone] {
+		if rec.Name == r.Domain && rec.Type == r.Type && rec.Value() == r.OldValue {
+			f.records[r.Zone][i] = technitium.Record{Name: r.Domain, Type: r.Type, TTL: r.TTL, Comments: r.Comments, RData: technitium.RData{IPAddress: r.NewValue}}
+			return nil
+		}
+	}
+	return errors.New("Cannot update record: the old record does not exists.")
+}
+func (f *fakeDNS) Delete(_ context.Context, r technitium.DeleteRecord) error {
+	f.calls = append(f.calls, fmt.Sprintf("delete %s %s %s", r.Type, r.Domain, r.Value))
+	recs := f.records[r.Zone]
+	for i, rec := range recs {
+		if rec.Name == r.Domain && rec.Type == r.Type && (r.Type == "CNAME" || rec.Value() == r.Value) {
+			f.records[r.Zone] = slices.Delete(recs, i, i+1)
+			return nil
+		}
+	}
+	return errors.New("Cannot delete record: no such record exists.")
+}
+
+func newTestSyncer(h *fakeHost, d *fakeDNS) *Syncer {
+	clock := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	return NewSyncer(h, func(config.Settings) (DNS, error) { return d, nil }, WithClock(func() time.Time { return clock }))
+}
+
+func run(t *testing.T, s *Syncer, opts RunOptions) *Result {
+	t.Helper()
+	res, err := s.Run(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("run: %v (issues %+v)", err, res.Issues)
+	}
+	return res
+}
+
+func TestSyncerLifecycle(t *testing.T) {
+	h := newFakeHost()
+	d := newFakeDNS("example.com")
+	h.addSite("shop", "enabled", "server { server_name www.example.com shop.example.com; }")
+	h.addSite("off", "disabled", "server { server_name off.example.com; }")
+	s := newTestSyncer(h, d)
+
+	// First run creates records for the enabled site only.
+	res := run(t, s, RunOptions{Trigger: "test"})
+	if res.Counts[StateCreated] != 2 || len(d.records["example.com"]) != 2 {
+		t.Fatalf("first run: counts %v, records %+v", res.Counts, d.records)
+	}
+
+	// Second run is a no-op.
+	d.calls = nil
+	res = run(t, s, RunOptions{})
+	if len(d.calls) != 0 || res.Counts[StateInSync] != 2 {
+		t.Fatalf("second run: calls %v counts %v", d.calls, res.Counts)
+	}
+
+	// Rename a name and add IPv6.
+	h.files["sites-available/shop"] = "server { server_name www.example.com store.example.com; }"
+	h.settings[config.KeyTargetIPv6] = "2001:db8::1"
+	d.calls = nil
+	run(t, s, RunOptions{})
+	want := []string{
+		"add A store.example.com 10.0.0.1",
+		"add AAAA store.example.com 2001:db8::1",
+		"add AAAA www.example.com 2001:db8::1",
+		"delete A shop.example.com 10.0.0.1",
+	}
+	if !reflect.DeepEqual(d.calls, want) {
+		t.Fatalf("rename calls:\n got  %q\n want %q", d.calls, want)
+	}
+
+	// Change the target address.
+	h.settings[config.KeyTargetIPv4] = "10.0.0.2"
+	d.calls = nil
+	res = run(t, s, RunOptions{})
+	if res.Counts[StateUpdated] != 2 {
+		t.Fatalf("ip change: counts %v calls %v", res.Counts, d.calls)
+	}
+
+	// Disable the site: everything goes.
+	h.sites[0].Status = "disabled"
+	run(t, s, RunOptions{})
+	if n := len(d.records["example.com"]); n != 0 {
+		t.Fatalf("after disable %d records left: %+v", n, d.records)
+	}
+}
+
+func TestSyncerDryRunAndPreview(t *testing.T) {
+	h := newFakeHost()
+	h.settings[config.KeyDryRun] = true
+	d := newFakeDNS("example.com")
+	h.addSite("shop", "enabled", "server { server_name www.example.com; }")
+	s := newTestSyncer(h, d)
+
+	res := run(t, s, RunOptions{})
+	if !res.DryRun || len(d.calls) != 0 || res.Counts[StatePending] != 1 {
+		t.Fatalf("dry run wrote: calls %v counts %v", d.calls, res.Counts)
+	}
+
+	h.settings[config.KeyDryRun] = false
+	before := s.Last()
+	res = run(t, s, RunOptions{Preview: true})
+	if len(d.calls) != 0 || !res.Preview || s.Last() != before {
+		t.Fatalf("preview wrote or replaced the last result")
+	}
+}
+
+func TestSyncerConflictIgnoreTakeoverAndNotify(t *testing.T) {
+	h := newFakeHost()
+	d := newFakeDNS("example.com")
+	d.records["example.com"] = []technitium.Record{a("www.example.com", "192.0.2.1", "manual")}
+	h.addSite("shop", "enabled", "server { server_name www.example.com; }")
+	s := newTestSyncer(h, d)
+	key := Key{"www.example.com", "A"}
+
+	res := run(t, s, RunOptions{})
+	if res.Counts[StateConflict] != 1 || len(d.calls) != 0 {
+		t.Fatalf("conflict not detected: %v %v", res.Counts, d.calls)
+	}
+	if len(h.notes) != 1 {
+		t.Fatalf("notes = %v, want one notification", h.notes)
+	}
+
+	// The same conflict does not notify again.
+	run(t, s, RunOptions{})
+	if len(h.notes) != 1 {
+		t.Fatalf("repeated notification: %v", h.notes)
+	}
+
+	// Ignore it.
+	if err := s.SetIgnored(context.Background(), key, true); err != nil {
+		t.Fatal(err)
+	}
+	res = run(t, s, RunOptions{})
+	if res.Counts[StateIgnored] != 1 {
+		t.Fatalf("ignored not applied: %v", res.Counts)
+	}
+
+	// Stop ignoring, then take over once.
+	if err := s.SetIgnored(context.Background(), key, false); err != nil {
+		t.Fatal(err)
+	}
+	res = run(t, s, RunOptions{Takeover: []Key{key}})
+	if res.Counts[StateTakenOver] != 1 {
+		t.Fatalf("takeover not applied: %v calls %v", res.Counts, d.calls)
+	}
+	recs := d.records["example.com"]
+	if len(recs) != 1 || recs[0].Value() != "10.0.0.1" {
+		t.Fatalf("records after takeover: %+v", recs)
+	}
+	if _, _, ok := ParseTag(recs[0].Comments); !ok {
+		t.Fatalf("taken over record is not tagged: %q", recs[0].Comments)
+	}
+}
+
+func TestSyncerZoneRemovedCleansUp(t *testing.T) {
+	h := newFakeHost()
+	h.settings[config.KeyZones] = []any{"example.com", "lan.test"}
+	d := newFakeDNS("example.com", "lan.test")
+	h.addSite("shop", "enabled", "server { server_name www.example.com app.lan.test; }")
+	s := newTestSyncer(h, d)
+
+	run(t, s, RunOptions{})
+	if len(d.records["lan.test"]) != 1 {
+		t.Fatalf("lan.test not populated: %+v", d.records)
+	}
+
+	h.settings[config.KeyZones] = []any{"example.com"}
+	res := run(t, s, RunOptions{})
+	if len(d.records["lan.test"]) != 0 {
+		t.Fatalf("records left in removed zone: %+v", d.records["lan.test"])
+	}
+	if res.Counts[StateOutOfScope] != 1 {
+		t.Errorf("app.lan.test should now be out of scope: %v", res.Counts)
+	}
+
+	// The zone is forgotten once it is clean.
+	var st state
+	if _, err := h.KVGet(context.Background(), kvState, &st); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(st.Zones, []string{"example.com"}) {
+		t.Errorf("state zones = %v", st.Zones)
+	}
+}
+
+func TestSyncerParseErrorKeepsRecords(t *testing.T) {
+	h := newFakeHost()
+	d := newFakeDNS("example.com")
+	h.addSite("shop", "enabled", "server { server_name www.example.com; }")
+	s := newTestSyncer(h, d)
+	run(t, s, RunOptions{})
+
+	h.files["sites-available/shop"] = "server { server_name www.example.com;"
+	res := run(t, s, RunOptions{})
+	if len(d.records["example.com"]) != 1 || res.Counts[StateKept] != 1 {
+		t.Fatalf("record not kept on parse error: %+v counts %v", d.records, res.Counts)
+	}
+}
+
+func TestSyncerBadConfigAborts(t *testing.T) {
+	h := newFakeHost()
+	h.settings[config.KeyTargetIPv6] = "not-an-ip"
+	d := newFakeDNS("example.com")
+	s := newTestSyncer(h, d)
+	res, err := s.Run(context.Background(), RunOptions{})
+	if err == nil || len(res.Issues) == 0 || res.Issues[0].Kind != IssueConfig {
+		t.Fatalf("expected config abort, got err=%v issues=%+v", err, res.Issues)
+	}
+	if len(h.notes) != 1 {
+		t.Errorf("config problem not notified: %v", h.notes)
+	}
+}
+
+func TestSyncerApplyFailureMarksRow(t *testing.T) {
+	h := newFakeHost()
+	d := newFakeDNS("example.com")
+	d.failOn = "bad"
+	h.addSite("shop", "enabled", "server { server_name bad.example.com good.example.com; }")
+	s := newTestSyncer(h, d)
+	res := run(t, s, RunOptions{})
+	if res.Counts[StateError] != 1 || res.Counts[StateCreated] != 1 {
+		t.Fatalf("counts = %v", res.Counts)
+	}
+}
+
+func TestSyncerMissingZone(t *testing.T) {
+	h := newFakeHost()
+	h.settings[config.KeyZones] = []any{"example.com", "missing.test"}
+	d := newFakeDNS("example.com")
+	s := newTestSyncer(h, d)
+	res := run(t, s, RunOptions{})
+	var missing bool
+	for _, zc := range res.ZoneChecks {
+		if zc.Zone == "missing.test" && zc.Status == ZoneMissing {
+			missing = true
+		}
+	}
+	if !missing {
+		t.Errorf("zone checks = %+v", res.ZoneChecks)
+	}
+}
+
+func TestCheckConnectionUsesSavedToken(t *testing.T) {
+	h := newFakeHost()
+	var gotToken string
+	s := NewSyncer(h, func(c config.Settings) (DNS, error) {
+		gotToken = c.Token
+		return newFakeDNS("example.com"), nil
+	})
+	if _, zones, err := s.CheckConnection(context.Background(), "http://dns.test:5380", config.RedactedSecret, false); err != nil || len(zones) != 1 {
+		t.Fatalf("check: %v %v", zones, err)
+	}
+	if gotToken != "tok" {
+		t.Errorf("token = %q, want saved token", gotToken)
+	}
+	if _, _, err := s.CheckConnection(context.Background(), "http://dns.test:5380", "fresh", false); err != nil || gotToken != "fresh" {
+		t.Errorf("new token not used: %q %v", gotToken, err)
+	}
+}
+
+func TestTriggerCoalesces(t *testing.T) {
+	h := newFakeHost()
+	d := newFakeDNS("example.com")
+	runs := 0
+	s := NewSyncer(h, func(config.Settings) (DNS, error) { runs++; return d, nil }, WithDebounce(50*time.Millisecond))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.Loop(ctx)
+	for range 10 {
+		s.Trigger("site.saved")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for s.Last() == nil && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if runs < 1 || runs > 2 {
+		t.Errorf("runs = %d, want 1 or 2 for 11 triggers", runs)
+	}
+}

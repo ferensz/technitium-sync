@@ -1,0 +1,41 @@
+# End-to-end stack: Technitium DNS Server and nginx-ui (with nginx), nothing
+# installed on the host. Started and driven by e2e/run.sh.
+name: tsync-e2e
+
+services:
+  technitium:
+    image: technitium/dns-server:15.6.2
+    environment:
+      DNS_SERVER_DOMAIN: dns.e2e.test
+      DNS_SERVER_ADMIN_PASSWORD: ${TECHNITIUM_ADMIN_PASSWORD:?run e2e/run.sh}
+    ports:
+      - "127.0.0.1:15380:5380"
+      - "127.0.0.1:15353:53/udp"
+
+  nginx-ui:
+    image: uozi/nginx-ui:v3.0.9
+    depends_on:
+      - technitium
+    environment:
+      TZ: UTC
+      NGINX_UI_NODE_SKIP_INSTALLATION: "true"
+      NGINX_UI_PREDEFINED_USER_NAME: admin
+      NGINX_UI_PREDEFINED_USER_PASSWORD: ${NGINX_UI_ADMIN_PASSWORD:?run e2e/run.sh}
+      NGINX_UI_PLUGIN_ENABLED: "true"
+      NGINX_UI_PLUGIN_DEVELOPER_MODE: "true"
+      NGINX_UI_PLUGIN_ALLOW_UPLOADS: "true"
+    ports:
+      - "127.0.0.1:19080:80"
+    volumes:
+      # nocopy: the image only lays down its nginx config (including the proxy
+      # to nginx-ui) when /etc/nginx starts out empty.
+      - type: volume
+        source: nginx
+        target: /etc/nginx
+        volume:
+          nocopy: true
+      - nginx-ui:/etc/nginx-ui
+
+volumes:
+  nginx:
+  nginx-ui:
