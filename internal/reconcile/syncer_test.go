@@ -425,9 +425,34 @@ func TestCheckConnectionUsesSavedToken(t *testing.T) {
 	if gotToken != "tok" {
 		t.Errorf("token = %q, want saved token", gotToken)
 	}
+	for _, tc := range []struct {
+		url  string
+		skip bool
+	}{
+		{"http://different.test:5380", false},
+		{"http://dns.test:5380", true},
+	} {
+		gotToken = ""
+		if _, _, err := s.CheckConnection(context.Background(), tc.url, "", tc.skip); !errors.Is(err, errNewToken) || gotToken != "" {
+			t.Fatalf("changed connection used the stored token: %v", err)
+		}
+	}
 	if _, _, err := s.CheckConnection(context.Background(), "http://dns.test:5380", "fresh", false); err != nil || gotToken != "fresh" {
 		t.Errorf("new token not used: %q %v", gotToken, err)
 	}
+	h.settings[config.KeyURL] = "http://different.test:5380"
+	restarted := NewSyncer(h, func(config.Settings) (DNS, error) {
+		t.Fatal("the TCP client was created with a token bound to the old URL")
+		return nil, nil
+	})
+	if res, err := restarted.Run(context.Background(), RunOptions{}); err == nil || !strings.Contains(res.Issues[0].Message, "new API token") {
+		t.Fatalf("reconcile after endpoint change: %+v, %v", res.Issues, err)
+	}
+	if _, _, err := restarted.CheckConnection(context.Background(), "http://different.test:5380", "", false); !errors.Is(err, errNewToken) {
+		t.Fatalf("check after endpoint change: %v", err)
+	}
+	h.settings[config.KeyToken] = "fresh"
+	run(t, newTestSyncer(h, newFakeDNS("example.com")), RunOptions{})
 }
 
 func TestTriggerCoalesces(t *testing.T) {

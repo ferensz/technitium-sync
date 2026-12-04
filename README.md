@@ -20,8 +20,8 @@ at the target IP address you configure, and only in the zones you choose.
 * A **settings panel** under **System › Plugins › Technitium DNS Sync**
   tests the connection and lets you pick zones from a list it loads from Technitium.
 
-Requires nginx-ui **3.0.0 or newer**. Tested against Technitium DNS Server **v15**; older
-servers that only accept `?token=` work too.
+Requires nginx-ui **3.0.0 or newer**. Tested against Technitium DNS Server **v15**.
+The client also sends the token in form data for older Technitium versions.
 
 ## Screenshots
 
@@ -137,7 +137,7 @@ panel marks other zones and does not let you select them.
 | Setting | Default | Notes |
 |---|---|---|
 | Technitium URL | — | Base URL of the web console, e.g. `http://dns.lan:5380` |
-| API token | — | Stored as a secret. It is never sent back to the browser. |
+| API token | — | Stored as a secret. Enter a new token when changing the URL or TLS verification. |
 | Accept a self-signed certificate | off | Skips TLS verification for the console URL |
 | Managed zones | — | The zones the plugin may write to |
 | Target IPv4 address | — | A records point here |

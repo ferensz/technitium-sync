@@ -60,6 +60,12 @@ const form = reactive<Form>(readForm())
 /** A new token typed by the user; empty keeps the saved one. */
 const token = ref('')
 const tokenSaved = computed(() => typeof props.settings.api_token === 'string' && props.settings.api_token !== '')
+const connectionChanged = computed(() => {
+  const saved = readForm()
+  const endpoint = (url: string) => url.trim().replace(/\/+$/, '')
+  return endpoint(form.technitium_url) !== endpoint(saved.technitium_url) || form.tls_skip_verify !== saved.tls_skip_verify
+})
+const canReuseToken = computed(() => tokenSaved.value && !connectionChanged.value)
 
 // The host reloads the values after a save, so the form follows them.
 watch(() => props.settings, () => {
@@ -90,8 +96,10 @@ const errors = computed(() => {
     e.technitium_url = $gettext('The Technitium URL is required')
   else if (!/^https?:\/\/[^/\s]+/i.test(url))
     e.technitium_url = $gettext('Use a URL like http://dns.lan:5380')
-  if (!token.value.trim() && !tokenSaved.value)
-    e.token = $gettext('The API token is required')
+  if (!token.value.trim() && !canReuseToken.value)
+    e.token = tokenSaved.value
+      ? $gettext('Enter a new API token when changing the URL or TLS verification.')
+      : $gettext('The API token is required')
   if (!form.zones.length)
     e.zones = $gettext('Pick at least one zone')
   else if (form.zones.some(z => !zoneRe.test(z.replace(/\.$/, ''))))
@@ -119,21 +127,37 @@ const checking = ref(false)
 const check = ref<CheckResponse | null>(null)
 const checkError = ref('')
 
+function connectionInput() {
+  return {
+    url: form.technitium_url.trim(),
+    token: token.value.trim() || REDACTED,
+    tls_skip_verify: form.tls_skip_verify,
+  }
+}
+
+watch(connectionInput, () => {
+  check.value = null
+  checkError.value = ''
+})
+
 async function testConnection() {
   checking.value = true
   checkError.value = ''
+  const input = connectionInput()
+  const stillCurrent = () => JSON.stringify(input) === JSON.stringify(connectionInput())
   try {
-    check.value = await api.checkConnection({
-      url: form.technitium_url.trim(),
-      token: token.value.trim() || REDACTED,
-      tls_skip_verify: form.tls_skip_verify,
-    })
-    if (!check.value.ok)
-      checkError.value = check.value.error ?? $gettext('The connection failed')
+    const response = await api.checkConnection(input)
+    if (stillCurrent()) {
+      check.value = response
+      if (!response.ok)
+        checkError.value = response.error ?? $gettext('The connection failed')
+    }
   }
   catch (e) {
-    check.value = null
-    checkError.value = api.errorMessage(e)
+    if (stillCurrent()) {
+      check.value = null
+      checkError.value = api.errorMessage(e)
+    }
   }
   finally {
     checking.value = false
@@ -181,7 +205,7 @@ async function submit() {
     await props.save({
       ...props.settings,
       technitium_url: form.technitium_url.trim(),
-      api_token: token.value.trim() || (tokenSaved.value ? REDACTED : ''),
+      api_token: token.value.trim() || (canReuseToken.value ? REDACTED : ''),
       tls_skip_verify: form.tls_skip_verify,
       zones: form.zones.map(z => z.trim().toLowerCase().replace(/\.$/, '')).filter(Boolean),
       target_ipv4: form.target_ipv4.trim(),
@@ -215,13 +239,13 @@ function discard() {
       </AFormItem>
       <AFormItem
         :label="$gettext('API token')"
-        :required="!tokenSaved"
+        :required="!canReuseToken"
         v-bind="show('token')"
-        :extra="tokenSaved ? $gettext('A token is saved. Leave this empty to keep it.') : $gettext('Create one in Technitium under Administration › Sessions, for a user with view, modify and delete rights on the managed zones.')"
+        :extra="canReuseToken ? $gettext('A token is saved. Leave this empty to keep it.') : $gettext('Create one in Technitium under Administration › Sessions, for a user with view, modify and delete rights on the managed zones.')"
       >
         <AInputPassword
           v-model:value="token"
-          :placeholder="tokenSaved ? '••••••••••••' : ''"
+          :placeholder="canReuseToken ? '••••••••••••' : ''"
           autocomplete="new-password"
         />
       </AFormItem>
@@ -232,7 +256,7 @@ function discard() {
         </ASpace>
       </AFormItem>
       <AFormItem>
-        <AButton :loading="checking" :disabled="!form.technitium_url.trim() || (!token.trim() && !tokenSaved)" @click="testConnection">
+        <AButton :loading="checking" :disabled="!form.technitium_url.trim() || (!token.trim() && !canReuseToken)" @click="testConnection">
           <template #icon>
             <ApiOutlined />
           </template>

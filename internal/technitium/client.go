@@ -76,8 +76,8 @@ func New(opts Options) (*Client, error) {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return nil, fmt.Errorf("technitium: server URL must start with http:// or https://")
 	}
-	if u.Host == "" {
-		return nil, fmt.Errorf("technitium: server URL has no host")
+	if u.Hostname() == "" || u.User != nil {
+		return nil, errors.New("technitium: server URL must have a host and must not contain credentials")
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	u.RawQuery, u.Fragment = "", ""
@@ -99,7 +99,9 @@ func New(opts Options) (*Client, error) {
 		hc = &http.Client{Timeout: timeout, Transport: tr}
 	}
 
-	return &Client{base: u, token: strings.TrimSpace(opts.Token), http: hc}, nil
+	client := *hc
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Client{base: u, token: strings.TrimSpace(opts.Token), http: &client}, nil
 }
 
 // envelope is the common shape of every Technitium answer.

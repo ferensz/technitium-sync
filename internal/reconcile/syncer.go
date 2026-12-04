@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -60,9 +61,10 @@ func (nopLogger) Errorf(string, ...any) {}
 
 // KV keys.
 const (
-	kvState    = "state"
-	kvIgnored  = "ignored"
-	kvTakeover = "takeover"
+	kvState      = "state"
+	kvIgnored    = "ignored"
+	kvTakeover   = "takeover"
+	kvCredential = "credential-binding"
 )
 
 // maxNotified bounds the fingerprints kept to avoid repeated notifications.
@@ -251,6 +253,10 @@ func (s *Syncer) run(ctx context.Context, opts RunOptions, res *Result) error {
 		TTL: cfg.TTL, ConflictPolicy: cfg.ConflictPolicy, OwnerID: cfg.OwnerID, DryRun: cfg.DryRun,
 	}
 
+	if err := s.bindSavedCredential(ctx, cfg); err != nil {
+		res.Issues = append(res.Issues, Issue{Kind: IssueConfig, Severity: SeverityError, Message: err.Error()})
+		return errAborted
+	}
 	dns, err := s.newDNS(cfg)
 	if err != nil {
 		res.Issues = append(res.Issues, Issue{Kind: IssueConfig, Severity: SeverityError, Message: err.Error()})
@@ -766,15 +772,21 @@ func (s *Syncer) pruneTakeovers(ctx context.Context, res *Result) {
 // CheckConnection tests a URL and token, falling back to the saved token
 // when token is empty or the redaction placeholder, and lists the zones.
 func (s *Syncer) CheckConnection(ctx context.Context, url, token string, skipVerify bool) (technitium.Session, []technitium.Zone, error) {
-	token = strings.TrimSpace(token)
-	if token == "" || token == config.RedactedSecret {
-		saved, _ := s.host.Settings()[config.KeyToken].(string)
-		token = saved
-	}
-	if err := config.ValidateURL(strings.TrimSpace(url)); err != nil {
+	cfg := config.Connection(map[string]any{config.KeyURL: url, config.KeyToken: token, config.KeyTLSSkipVerify: skipVerify})
+	if err := config.ValidateURL(cfg.URL); err != nil {
 		return technitium.Session{}, nil, err
 	}
-	dns, err := s.newDNS(config.Settings{URL: strings.TrimSpace(url), Token: token, TLSSkipVerify: skipVerify})
+	saved := config.Connection(s.host.Settings())
+	if cfg.Token == "" || cfg.Token == config.RedactedSecret || cfg.Token == saved.Token {
+		if cfg.URL != saved.URL || cfg.TLSSkipVerify != saved.TLSSkipVerify {
+			return technitium.Session{}, nil, errNewToken
+		}
+		cfg.Token = saved.Token
+		if err := s.bindSavedCredential(ctx, cfg); err != nil {
+			return technitium.Session{}, nil, err
+		}
+	}
+	dns, err := s.newDNS(cfg)
 	if err != nil {
 		return technitium.Session{}, nil, err
 	}
@@ -787,6 +799,47 @@ func (s *Syncer) CheckConnection(ctx context.Context, url, token string, skipVer
 		return sess, nil, err
 	}
 	return sess, zones, nil
+}
+
+var errNewToken = errors.New("enter a new API token when changing the Technitium URL or TLS verification")
+
+// Bind a fingerprint before using any saved token, including settings saved
+// through the host's generic API or loaded after a restart.
+func (s *Syncer) bindSavedCredential(ctx context.Context, cfg config.Settings) error {
+	s.kvMu.Lock()
+	defer s.kvMu.Unlock()
+	current := config.Connection(s.host.Settings())
+	if cfg.URL != current.URL || cfg.Token != current.Token || cfg.TLSSkipVerify != current.TLSSkipVerify {
+		return errors.New("Technitium connection settings changed; retry with the current settings")
+	}
+	if cfg.Token == "" || cfg.Token == config.RedactedSecret {
+		return errors.New("the Technitium API token is required")
+	}
+
+	type destination struct {
+		URL           string `json:"url"`
+		TLSSkipVerify bool   `json:"tls_skip_verify"`
+	}
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(cfg.Token)))
+	next := destination{cfg.URL, cfg.TLSSkipVerify}
+	bindings := map[string]destination{}
+	if _, err := s.host.KVGet(ctx, kvCredential, &bindings); err != nil {
+		return fmt.Errorf("read Technitium credential binding: %w", err)
+	}
+	if saved, ok := bindings[fingerprint]; ok {
+		if saved != next {
+			return errNewToken
+		}
+		return nil
+	}
+	if bindings == nil {
+		bindings = map[string]destination{}
+	}
+	bindings[fingerprint] = next
+	if err := s.host.KVSet(ctx, kvCredential, bindings); err != nil {
+		return fmt.Errorf("save Technitium credential binding: %w", err)
+	}
+	return nil
 }
 
 func splitErrors(err error) []string {

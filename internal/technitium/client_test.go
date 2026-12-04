@@ -75,6 +75,24 @@ func TestTokenSentBothWays(t *testing.T) {
 	}
 }
 
+func TestClientRefusesRedirect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/zones/list" {
+			t.Errorf("request followed redirect to %s", r.URL.Path)
+		}
+		http.Redirect(w, r, "/redirected", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+
+	c, err := New(Options{BaseURL: srv.URL, Token: "test-token", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListZones(context.Background()); err == nil || !strings.Contains(err.Error(), "HTTP 307") {
+		t.Fatalf("redirect error = %v", err)
+	}
+}
+
 func TestErrorEnvelopes(t *testing.T) {
 	c, _ := newServer(t, func(path string, _ url.Values) string {
 		if strings.Contains(path, "list") {

@@ -63,27 +63,23 @@ type Settings struct {
 // could read, together with an error listing every problem found, so callers
 // can still show a partially configured plugin.
 func Parse(raw map[string]any) (Settings, error) {
-	s := Settings{
-		TTL:            DefaultTTL,
-		ConflictPolicy: PolicySkip,
-		OwnerID:        DefaultOwnerID,
-	}
+	s := Connection(raw)
+	s.TTL = DefaultTTL
+	s.ConflictPolicy = PolicySkip
+	s.OwnerID = DefaultOwnerID
 	var errs []error
 
-	s.URL = strings.TrimSpace(str(raw[KeyURL]))
 	if s.URL == "" {
 		errs = append(errs, errors.New("the Technitium URL is required"))
 	} else if err := ValidateURL(s.URL); err != nil {
 		errs = append(errs, err)
 	}
 
-	s.Token = strings.TrimSpace(str(raw[KeyToken]))
 	if s.Token == "" || s.Token == RedactedSecret {
 		s.Token = ""
 		errs = append(errs, errors.New("the Technitium API token is required"))
 	}
 
-	s.TLSSkipVerify = boolean(raw[KeyTLSSkipVerify])
 	s.DryRun = boolean(raw[KeyDryRun])
 
 	zones, zoneErrs := NormalizeZones(list(raw[KeyZones]))
@@ -143,10 +139,19 @@ func Parse(raw map[string]any) (Settings, error) {
 // ValidateURL checks a Technitium base URL.
 func ValidateURL(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("the Technitium URL %q must look like http://dns.example.lan:5380", raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+		return errors.New("the Technitium URL must look like http://dns.example.lan:5380 and must not contain credentials")
 	}
 	return nil
+}
+
+// Connection reads the endpoint, TLS policy and secret without requiring DNS settings.
+func Connection(raw map[string]any) Settings {
+	return Settings{
+		URL:           strings.TrimRight(strings.TrimSpace(str(raw[KeyURL])), "/"),
+		Token:         strings.TrimSpace(str(raw[KeyToken])),
+		TLSSkipVerify: boolean(raw[KeyTLSSkipVerify]),
+	}
 }
 
 // ParseIPv4 validates an IPv4 address and returns its canonical form.
