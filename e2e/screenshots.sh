@@ -51,10 +51,12 @@ step "Demo data"
 ts /api/zones/delete --data-urlencode "zone=$ZONE" >/dev/null
 for z in "${DEMO_ZONES[@]}"; do
   ts /api/zones/create --data-urlencode "zone=$z" -d type=Primary >/dev/null
+  grant_zone "$z" true
 done
 # A zone the plugin cannot write to, shown as not selectable in the settings.
 # (Secondary and Stub zones would need a reachable primary server.)
 ts /api/zones/create --data-urlencode zone=catalog.example -d type=Catalog >/dev/null
+grant_zone catalog.example false
 # Records created by hand: one becomes a conflict, the other is ignored.
 ts /api/zones/records/add --data-urlencode domain=git.example.com --data-urlencode zone=example.com \
   -d type=A -d ipAddress=192.0.2.40 -d ttl=3600 >/dev/null

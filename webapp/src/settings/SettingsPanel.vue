@@ -241,7 +241,7 @@ function discard() {
         :label="$gettext('API token')"
         :required="!canReuseToken"
         v-bind="show('token')"
-        :extra="canReuseToken ? $gettext('A token is saved. Leave this empty to keep it.') : $gettext('Create one in Technitium under Administration › Sessions, for a user with view, modify and delete rights on the managed zones.')"
+        :extra="canReuseToken ? $gettext('A token is saved. Leave this empty to keep it.') : $gettext('Create a token in Technitium for a user with Zones view access and modify and delete access on the managed zones.')"
       >
         <AInputPassword
           v-model:value="token"

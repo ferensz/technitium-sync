@@ -68,7 +68,7 @@ The plugin never stores records itself. Every sync is a full comparison:
 
 1. It lists the sites (`sites.read`), keeps the enabled ones, reads each
    configuration file (`nginx.config.read`) and extracts every `server_name`.
-2. Each name is mapped to the closest Technitium zone. Names whose closest zone is
+2. Each name is mapped to the closest Technitium zone visible to the token. Names whose closest zone is
    not one of your managed zones are shown as *Not managed* and get no record.
 3. It reads the A, AAAA and CNAME records of the managed zones and compares:
    * a missing record is **added**;
@@ -125,8 +125,9 @@ from there.
 Create a dedicated user and give it the least privileges that work:
 
 1. In Technitium, open **Administration › Users** and add a user, for example `nginx-ui-sync`.
-2. Under **Administration › Permissions › Zones**, give that user (or a group) **View**,
-   **Modify** and **Delete**. Alternatively, grant these per zone in each managed zone's permissions.
+2. Under **Administration › Permissions › Zones**, give that user (or a group) **View**
+   so it can list zones. In each managed zone's permissions, grant **View**, **Modify**
+   and **Delete**. Keep those permissions until cleanup has finished if you remove a zone.
 3. Log in as that user and create a token under **Administration › Sessions ›
    Create Token**, or create it as an admin for that user.
 

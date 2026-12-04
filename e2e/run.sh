@@ -104,6 +104,13 @@ ts() {
   curl -sS --max-time 20 -H "Authorization: Bearer $TS_SESSION" "$TS$path" "$@"
 }
 
+grant_zone() {
+  local zone=$1 write=$2 resp
+  resp=$(ts /api/zones/permissions/set --data-urlencode "zone=$zone" \
+    --data-urlencode "userPermissions=$SYNC_USER|true|$write|$write")
+  [[ "$(json 'd["status"]' <<<"$resp")" == ok ]] || die "could not grant permissions on $zone: $resp"
+}
+
 # nginx-ui API, authenticated as a cluster node with the generated node secret.
 nui() {
   local method=$1 path=$2 body=${3:-}
@@ -196,9 +203,17 @@ wait_http "$NUI/" "nginx-ui"
 TS_SESSION=$(curl -sS "$TS/api/user/login" --data-urlencode user=admin --data-urlencode "pass=$TECHNITIUM_ADMIN_PASSWORD" | json 'd.get("token")')
 [[ -n "$TS_SESSION" ]] || die "Technitium login failed"
 ts /api/zones/create --data-urlencode "zone=$ZONE" -d type=Primary >/dev/null
-API_TOKEN=$(ts /api/user/createToken --data-urlencode "tokenName=nginx-ui-e2e-$(date +%s)" | json 'd.get("token")')
+SYNC_USER="nginx-ui-e2e"
+if [[ "$(ts /api/admin/users/get --data-urlencode "user=$SYNC_USER" | json 'd["status"]')" != ok ]]; then
+  resp=$(ts /api/admin/users/create --data-urlencode "user=$SYNC_USER" --data-urlencode "pass=$(openssl rand -hex 16)")
+  [[ "$(json 'd["status"]' <<<"$resp")" == ok ]] || die "could not create the Technitium sync user: $resp"
+fi
+resp=$(ts /api/admin/permissions/set -d section=Zones --data-urlencode "userPermissions=$SYNC_USER|true|false|false")
+[[ "$(json 'd["status"]' <<<"$resp")" == ok ]] || die "could not grant Zones view: $resp"
+grant_zone "$ZONE" true
+API_TOKEN=$(ts /api/admin/sessions/createToken --data-urlencode "user=$SYNC_USER" -d tokenName=nginx-ui-e2e | json 'd.get("response", {}).get("token")')
 [[ -n "$API_TOKEN" ]] || die "could not create a Technitium API token"
-ok "Technitium is up, zone $ZONE exists, API token created"
+ok "Technitium is up, zone $ZONE exists, scoped API token created"
 
 NODE_SECRET=""
 for _ in $(seq 1 30); do
