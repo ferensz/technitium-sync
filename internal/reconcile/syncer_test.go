@@ -21,13 +21,14 @@ import (
 
 // fakeHost is an in-memory nginx-ui host.
 type fakeHost struct {
-	mu       sync.Mutex
-	settings map[string]any
-	sites    []protocol.HostSite
-	files    map[string]string
-	kv       map[string]json.RawMessage
-	kvError  string
-	notes    []string
+	mu           sync.Mutex
+	settings     map[string]any
+	sites        []protocol.HostSite
+	files        map[string]string
+	kv           map[string]json.RawMessage
+	kvError      string
+	kvWriteError string
+	notes        []string
 }
 
 func newFakeHost() *fakeHost {
@@ -37,6 +38,7 @@ func newFakeHost() *fakeHost {
 			config.KeyToken:      "tok",
 			config.KeyZones:      []any{"example.com"},
 			config.KeyTargetIPv4: "10.0.0.1",
+			config.KeyOwnerID:    owner,
 		},
 		files: map[string]string{},
 		kv:    map[string]json.RawMessage{},
@@ -77,6 +79,9 @@ func (h *fakeHost) KVGet(_ context.Context, key string, out any) (bool, error) {
 func (h *fakeHost) KVSet(_ context.Context, key string, v any) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if key == h.kvWriteError {
+		return errors.New("storage unavailable")
+	}
 	raw, err := json.Marshal(v)
 	h.kv[key] = raw
 	return err
@@ -167,6 +172,70 @@ func run(t *testing.T, s *Syncer, opts RunOptions) *Result {
 		t.Fatalf("run: %v (issues %+v)", err, res.Issues)
 	}
 	return res
+}
+
+func TestSyncerGeneratesAnOwnerIDPerInstallation(t *testing.T) {
+	north, south := newFakeHost(), newFakeHost()
+	delete(north.settings, config.KeyOwnerID)
+	south.settings[config.KeyOwnerID] = ""
+	north.addSite("north", "enabled", "server { server_name north.example.com; }")
+	south.addSite("south", "enabled", "server { server_name south.example.com; }")
+	dns := newFakeDNS("example.com")
+
+	preview := run(t, newTestSyncer(north, dns), RunOptions{Preview: true})
+	first := run(t, newTestSyncer(north, dns), RunOptions{})
+	second := run(t, newTestSyncer(south, dns), RunOptions{})
+	northID := first.Settings.OwnerID
+	southID := second.Settings.OwnerID
+	if northID == "" || southID == "" || northID == southID || northID == owner || southID == owner {
+		t.Fatalf("want two distinct generated IDs, got north %q and south %q", northID, southID)
+	}
+	if preview.Settings.OwnerID != northID {
+		t.Fatalf("owner changed between preview and sync: %q to %q", preview.Settings.OwnerID, northID)
+	}
+	dns.calls = nil
+	if got := run(t, newTestSyncer(north, dns), RunOptions{}).Settings.OwnerID; got != northID {
+		t.Fatalf("north owner after restart = %q, want %q", got, northID)
+	}
+	if got := run(t, newTestSyncer(south, dns), RunOptions{}).Settings.OwnerID; got != southID {
+		t.Fatalf("south owner after restart = %q, want %q", got, southID)
+	}
+	if records := dns.records["example.com"]; len(dns.calls) != 0 || len(records) != 2 ||
+		records[0].Comments != Tag(northID, "north") || records[1].Comments != Tag(southID, "south") {
+		t.Fatalf("independent owners should keep both records: calls %v, records %+v", dns.calls, records)
+	}
+}
+
+func TestSyncerKeepsSavedLegacyOwnerID(t *testing.T) {
+	h := newFakeHost()
+	h.addSite("shop", "enabled", "server { server_name shop.example.com; }")
+	dns := newFakeDNS("example.com")
+	dns.records["example.com"] = []technitium.Record{{
+		Name: "shop.example.com", Type: "A", TTL: config.DefaultTTL, Comments: Tag("nginx-ui", "shop"),
+		RData: technitium.RData{IPAddress: "10.0.0.1"},
+	}}
+
+	res := run(t, newTestSyncer(h, dns), RunOptions{})
+	if res.Settings.OwnerID != "nginx-ui" || res.Counts[StateInSync] != 1 || len(dns.calls) != 0 {
+		t.Fatalf("saved owner should keep its record: settings %+v, counts %v, calls %v", res.Settings, res.Counts, dns.calls)
+	}
+	if _, found := h.kv[kvDefaultOwnerID]; found {
+		t.Fatal("generated a default despite the saved owner ID")
+	}
+}
+
+func TestSyncerAbortsWhenDefaultOwnerIDCannotBeStored(t *testing.T) {
+	h := newFakeHost()
+	delete(h.settings, config.KeyOwnerID)
+	h.kvWriteError = kvDefaultOwnerID
+	s := NewSyncer(h, func(config.Settings) (DNS, error) {
+		t.Fatal("connected to Technitium before storing the generated owner ID")
+		return nil, nil
+	})
+	res, err := s.Run(context.Background(), RunOptions{})
+	if err == nil || len(res.Issues) != 1 || !strings.Contains(res.Issues[0].Message, "save generated ID") {
+		t.Fatalf("expected owner storage error, got issues %+v and error %v", res.Issues, err)
+	}
 }
 
 func TestSyncerLifecycle(t *testing.T) {
@@ -595,33 +664,44 @@ func TestSyncerMissingZone(t *testing.T) {
 
 func TestCheckConnectionUsesSavedToken(t *testing.T) {
 	h := newFakeHost()
-	var gotToken string
+	h.settings[config.KeyURL] = "https://DNS.test:443/base"
+	var got config.Settings
 	s := NewSyncer(h, func(c config.Settings) (DNS, error) {
-		gotToken = c.Token
+		got = c
 		return newFakeDNS("example.com"), nil
 	})
-	if _, zones, err := s.CheckConnection(context.Background(), "http://dns.test:5380", config.RedactedSecret, false); err != nil || len(zones) != 1 {
+	if _, zones, err := s.CheckConnection(context.Background(), "HTTPS://dns.test/base/", config.RedactedSecret, false); err != nil || len(zones) != 1 {
 		t.Fatalf("check: %v %v", zones, err)
 	}
-	if gotToken != "tok" {
-		t.Errorf("token = %q, want saved token", gotToken)
+	if got.URL != "https://DNS.test:443/base" || got.Token != "tok" || got.TLSSkipVerify {
+		t.Errorf("connection = %+v, want saved connection", got)
 	}
-	for _, tc := range []struct {
+	for name, tc := range map[string]struct {
 		url  string
 		skip bool
 	}{
-		{"http://different.test:5380", false},
-		{"http://dns.test:5380", true},
+		"scheme": {"http://dns.test:443/base", false},
+		"host":   {"https://different.test/base", false},
+		"port":   {"https://dns.test:5380/base", false},
+		"path":   {"https://dns.test/other", false},
+		"TLS":    {"https://dns.test/base", true},
 	} {
-		gotToken = ""
-		if _, _, err := s.CheckConnection(context.Background(), tc.url, "", tc.skip); !errors.Is(err, errNewToken) || gotToken != "" {
-			t.Fatalf("changed connection used the stored token: %v", err)
-		}
+		t.Run(name, func(t *testing.T) {
+			for _, token := range []string{"", config.RedactedSecret, "tok"} {
+				got = config.Settings{}
+				if _, _, err := s.CheckConnection(context.Background(), tc.url, token, tc.skip); !errors.Is(err, errNewToken) || got.URL != "" {
+					t.Fatalf("changed connection should be rejected before creating a client: %v", err)
+				}
+			}
+		})
 	}
-	if _, _, err := s.CheckConnection(context.Background(), "http://dns.test:5380", "fresh", false); err != nil || gotToken != "fresh" {
-		t.Errorf("new token not used: %q %v", gotToken, err)
+	if _, _, err := s.CheckConnection(context.Background(), "https://different.test/base", "fresh", true); err != nil ||
+		got.URL != "https://different.test/base" || got.Token != "fresh" || !got.TLSSkipVerify {
+		t.Errorf("changed connection with a new token was not used: %+v %v", got, err)
 	}
-	h.settings[config.KeyURL] = "http://different.test:5380"
+	h.settings[config.KeyURL] = "https://dns.test/base/"
+	run(t, newTestSyncer(h, newFakeDNS("example.com")), RunOptions{})
+	h.settings[config.KeyURL] = "https://different.test/base"
 	restarted := NewSyncer(h, func(config.Settings) (DNS, error) {
 		t.Fatal("the TCP client was created with a token bound to the old URL")
 		return nil, nil
@@ -629,7 +709,7 @@ func TestCheckConnectionUsesSavedToken(t *testing.T) {
 	if res, err := restarted.Run(context.Background(), RunOptions{}); err == nil || !strings.Contains(res.Issues[0].Message, "new API token") {
 		t.Fatalf("reconcile after endpoint change: %+v, %v", res.Issues, err)
 	}
-	if _, _, err := restarted.CheckConnection(context.Background(), "http://different.test:5380", "", false); !errors.Is(err, errNewToken) {
+	if _, _, err := restarted.CheckConnection(context.Background(), "https://different.test/base", "", false); !errors.Is(err, errNewToken) {
 		t.Fatalf("check after endpoint change: %v", err)
 	}
 	h.settings[config.KeyToken] = "fresh"

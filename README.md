@@ -146,8 +146,13 @@ panel marks other zones and does not let you select them.
 | Target IPv6 address | empty | Optional; adds AAAA records |
 | TTL | 300 | Seconds |
 | When a record already exists | leave it | Or *replace it*. Per-record choices on the status page override this. |
-| Owner ID | `nginx-ui` | Written into the comment of each record. Give each nginx-ui instance that writes to the same zones its own ID. |
+| Owner ID | generated per installation | Written into the comment of each managed record. Leave blank to use the generated ID, which is reused after restarts and upgrades. |
 | Dry run | off | Plan and show the changes, write nothing. Recommended for the first sync. |
+
+Upgrades keep any saved owner ID, including `nginx-ui`. If an older installation
+relied on the implicit `nginx-ui` default without saving it, its existing records
+may appear as conflicts under the new ID. Use **Take over** to adopt the records
+that belong to the installation.
 
 ## Status page
 
@@ -174,9 +179,11 @@ New conflicts and errors also raise an nginx-ui notification, once per problem.
   trigger an immediate sync.
 * `server_name` values inside `include`d files are not read.
 * Disabled or expiring CNAMEs must be replaced manually in Technitium.
-* In an nginx-ui cluster, use one plugin instance to manage any given DNS scope.
-  Point that instance at a node with the full site inventory for that scope.
-  Two nodes sharing an owner ID can delete one another's records if their site inventories differ.
+* In an nginx-ui cluster, use one plugin instance per set of managed DNS names.
+  Run it on a node with the full site inventory for those names. Multiple
+  instances can write disjoint sets of names in the same zone, with a different
+  owner ID on each. Sharing an owner ID lets a node delete records for sites it
+  cannot see.
 * Deleting an A or AAAA record in Technitium also deletes a PTR record that points at that name.
 
 ## Development

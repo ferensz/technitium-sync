@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -61,10 +62,11 @@ func (nopLogger) Errorf(string, ...any) {}
 
 // KV keys.
 const (
-	kvState      = "state"
-	kvIgnored    = "ignored"
-	kvTakeover   = "takeover"
-	kvCredential = "credential-binding"
+	kvState          = "state"
+	kvIgnored        = "ignored"
+	kvTakeover       = "takeover"
+	kvCredential     = "credential-binding"
+	kvDefaultOwnerID = "default-owner-id"
 )
 
 // maxNotified bounds the fingerprints kept to avoid repeated notifications.
@@ -249,6 +251,12 @@ func (s *Syncer) run(ctx context.Context, opts RunOptions, res *Result) error {
 			res.Issues = append(res.Issues, Issue{Kind: IssueConfig, Severity: SeverityError, Message: e})
 		}
 		return errAborted
+	}
+	if cfg.OwnerID == "" {
+		cfg.OwnerID, err = s.defaultOwnerID(ctx)
+		if err != nil {
+			return storageIssue(res, "resolve default owner ID", err)
+		}
 	}
 	res.DryRun = cfg.DryRun || opts.Preview
 	res.Settings = &SettingsSummary{
@@ -473,6 +481,29 @@ func (s *Syncer) run(ctx context.Context, opts RunOptions, res *Result) error {
 		}
 	}
 	return nil
+}
+
+// defaultOwnerID loads or creates the installation's owner ID under runMu.
+func (s *Syncer) defaultOwnerID(ctx context.Context) (string, error) {
+	var owner string
+	found, err := s.host.KVGet(ctx, kvDefaultOwnerID, &owner)
+	if err != nil {
+		return "", fmt.Errorf("read stored ID: %w", err)
+	}
+	if found {
+		if owner == "" {
+			return "", errors.New("stored ID is empty")
+		}
+		if err := config.ValidateOwnerID(owner); err != nil {
+			return "", err
+		}
+		return owner, nil
+	}
+	owner = "nginx-ui-" + strings.ToLower(rand.Text())
+	if err := s.host.KVSet(ctx, kvDefaultOwnerID, owner); err != nil {
+		return "", fmt.Errorf("save generated ID: %w", err)
+	}
+	return owner, nil
 }
 
 func storageIssue(res *Result, action string, err error) error {
@@ -842,8 +873,8 @@ func (s *Syncer) pruneTakeovers(ctx context.Context, res *Result) {
 	}
 }
 
-// CheckConnection tests a URL and token, falling back to the saved token
-// when token is empty or the redaction placeholder, and lists the zones.
+// CheckConnection tests a URL and token and lists the zones. Only the saved
+// destination may be checked without supplying a new token.
 func (s *Syncer) CheckConnection(ctx context.Context, url, token string, skipVerify bool) (technitium.Session, []technitium.Zone, error) {
 	cfg := config.Connection(map[string]any{config.KeyURL: url, config.KeyToken: token, config.KeyTLSSkipVerify: skipVerify})
 	if err := config.ValidateURL(cfg.URL); err != nil {
@@ -851,10 +882,10 @@ func (s *Syncer) CheckConnection(ctx context.Context, url, token string, skipVer
 	}
 	saved := config.Connection(s.host.Settings())
 	if cfg.Token == "" || cfg.Token == config.RedactedSecret || cfg.Token == saved.Token {
-		if cfg.URL != saved.URL || cfg.TLSSkipVerify != saved.TLSSkipVerify {
+		if cfg.TLSSkipVerify != saved.TLSSkipVerify || !config.SameEndpoint(cfg.URL, saved.URL) {
 			return technitium.Session{}, nil, errNewToken
 		}
-		cfg.Token = saved.Token
+		cfg = saved
 		if err := s.bindSavedCredential(ctx, cfg); err != nil {
 			return technitium.Session{}, nil, err
 		}
@@ -900,7 +931,7 @@ func (s *Syncer) bindSavedCredential(ctx context.Context, cfg config.Settings) e
 		return fmt.Errorf("read Technitium credential binding: %w", err)
 	}
 	if saved, ok := bindings[fingerprint]; ok {
-		if saved != next {
+		if saved.TLSSkipVerify != next.TLSSkipVerify || !config.SameEndpoint(saved.URL, next.URL) {
 			return errNewToken
 		}
 		return nil

@@ -67,7 +67,7 @@
     "sites.read": "List the sites and whether they are enabled, to know which server names need DNS records.",
     "nginx.config.read": "Read the site configuration files to extract their server_name values.",
     "network": "Call the HTTP API of your Technitium DNS Server to create, update and delete records.",
-    "kv": "Remember the zones managed earlier, the ignore list and the conflicts already notified.",
+    "kv": "Remember the installation's owner ID, zones managed earlier, the ignore list and the conflicts already notified.",
     "notify": "Tell you about record conflicts and sync errors in the nginx-ui notification center."
   },
   "events": [
@@ -154,8 +154,7 @@
         "key": "owner_id",
         "type": "text",
         "display_name": "Owner ID",
-        "help_text": "Written into the comment of every managed record. Give each nginx-ui instance that writes to the same zones its own ID.",
-        "default": "nginx-ui"
+        "help_text": "Written into the comment of every managed record. Leave blank for a permanent ID generated for this installation. Each instance writing to the same zones needs its own ID."
       },
       {
         "key": "dry_run",

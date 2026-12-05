@@ -137,6 +137,17 @@ func (c *Client) call(ctx context.Context, endpoint string, params url.Values) (
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		target, err := resp.Location()
+		if err != nil {
+			return nil, nil, fmt.Errorf("technitium %s: HTTP %d: redirect refused (no usable Location header)", endpoint, resp.StatusCode)
+		}
+		target.User = nil
+		target.RawQuery, target.Fragment, target.RawFragment = "", "", ""
+		target.ForceQuery = false
+		return nil, nil, fmt.Errorf("technitium %s: HTTP %d: redirect to %q refused", endpoint, resp.StatusCode, target.String())
+	}
+
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
 		return nil, nil, fmt.Errorf("technitium %s: read response: %w", endpoint, err)

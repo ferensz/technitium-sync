@@ -37,9 +37,8 @@ const (
 
 // Defaults.
 const (
-	DefaultTTL     = 300
-	DefaultOwnerID = "nginx-ui"
-	MaxOwnerIDLen  = 64
+	DefaultTTL    = 300
+	MaxOwnerIDLen = 64
 )
 
 // RedactedSecret is what nginx-ui sends instead of a stored secret.
@@ -66,7 +65,6 @@ func Parse(raw map[string]any) (Settings, error) {
 	s := Connection(raw)
 	s.TTL = DefaultTTL
 	s.ConflictPolicy = PolicySkip
-	s.OwnerID = DefaultOwnerID
 	var errs []error
 
 	if s.URL == "" {
@@ -138,11 +136,56 @@ func Parse(raw map[string]any) (Settings, error) {
 
 // ValidateURL checks a Technitium base URL.
 func ValidateURL(raw string) error {
-	u, err := url.Parse(raw)
+	_, err := parseURL(raw)
+	return err
+}
+
+func parseURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
-		return errors.New("the Technitium URL must look like http://dns.example.lan:5380 and must not contain credentials")
+		return nil, errors.New("the Technitium URL must look like http://dns.example.lan:5380 and must not contain credentials")
 	}
-	return nil
+	return u, nil
+}
+
+// SameEndpoint compares the destinations of two valid Technitium base URLs.
+func SameEndpoint(a, b string) bool {
+	left, err := parseURL(a)
+	if err != nil {
+		return false
+	}
+	right, err := parseURL(b)
+	return err == nil && normalizeEndpoint(left) == normalizeEndpoint(right)
+}
+
+type endpoint struct {
+	scheme, host, port, path string
+}
+
+func normalizeEndpoint(u *url.URL) endpoint {
+	host := u.Hostname()
+	if addr, err := netip.ParseAddr(host); err == nil {
+		// In particular, preserve the case of IPv6 interface names.
+		host = addr.String()
+	} else if !strings.Contains(host, ":") {
+		// DNS folds ASCII case. Unicode case folding can merge different IDNs.
+		host = strings.Map(func(r rune) rune {
+			if r >= 'A' && r <= 'Z' {
+				return r + ('a' - 'A')
+			}
+			return r
+		}, host)
+	}
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+	}
+	// Technitium API paths are appended to the base path. Keep escaped
+	// separators and dot segments distinct so a proxy can route them differently.
+	return endpoint{u.Scheme, host, port, strings.TrimRight(u.EscapedPath(), "/")}
 }
 
 // Connection reads the endpoint, TLS policy and secret without requiring DNS settings.

@@ -54,8 +54,38 @@ func TestParseDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.TTL != DefaultTTL || s.ConflictPolicy != PolicySkip || s.OwnerID != DefaultOwnerID || s.DryRun || s.TargetIPv6 != "" {
+	if s.TTL != DefaultTTL || s.ConflictPolicy != PolicySkip || s.OwnerID != "" || s.DryRun || s.TargetIPv6 != "" {
 		t.Errorf("defaults not applied: %+v", s)
+	}
+}
+
+func TestSameEndpoint(t *testing.T) {
+	tests := []struct {
+		name        string
+		left, right string
+		want        bool
+	}{
+		{"default HTTP port", " http://DNS.test:80/ ", "http://dns.test", true},
+		{"default HTTPS port", "HTTPS://DNS.test:443/base/", "https://dns.test/base", true},
+		{"query and fragment", "https://dns.test/base?ignored=yes#fragment", "https://dns.test/base", true},
+		{"scheme", "http://dns.test:443", "https://dns.test:443", false},
+		{"host", "https://dns.test", "https://other.test", false},
+		{"distinct IDN", "https://İ.test", "https://i.test", false},
+		{"port", "https://dns.test:5380", "https://dns.test:5381", false},
+		{"path case", "https://dns.test/Base", "https://dns.test/base", false},
+		{"dot segment", "https://dns.test/proxy/../base", "https://dns.test/base", false},
+		{"escaped separator", "https://dns.test/proxy%2Fbase", "https://dns.test/proxy/base", false},
+		{"IPv6 spelling", "https://[2001:0db8::1]:443/base", "https://[2001:db8::1]/base", true},
+		{"IPv6 scope", "https://[fe80::1%25LAN]", "https://[fe80::1%25lan]", false},
+		{"credentials", "https://user@dns.test", "https://dns.test", false},
+		{"invalid URL", "dns.test", "dns.test", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := SameEndpoint(tt.left, tt.right); got != tt.want {
+				t.Errorf("SameEndpoint(%q, %q) = %t, want %t", tt.left, tt.right, got, tt.want)
+			}
+		})
 	}
 }
 

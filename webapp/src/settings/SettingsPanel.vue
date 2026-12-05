@@ -51,7 +51,7 @@ function readForm(): Form {
     target_ipv6: s.target_ipv6 ?? '',
     ttl: typeof s.ttl === 'number' ? s.ttl : 300,
     conflict_policy: s.conflict_policy === 'takeover' ? 'takeover' : 'skip',
-    owner_id: s.owner_id ?? 'nginx-ui',
+    owner_id: s.owner_id ?? '',
     dry_run: s.dry_run ?? false,
   }
 }
@@ -212,7 +212,7 @@ async function submit() {
       target_ipv6: form.target_ipv6.trim(),
       ttl: form.ttl,
       conflict_policy: form.conflict_policy,
-      owner_id: form.owner_id.trim() || 'nginx-ui',
+      owner_id: form.owner_id.trim(),
       dry_run: form.dry_run,
     })
   }
@@ -333,9 +333,9 @@ function discard() {
       <AFormItem
         :label="$gettext('Owner ID')"
         v-bind="show('owner_id')"
-        :extra="$gettext('Stored in the comment of each managed record. Give every nginx-ui instance that writes to the same zones its own ID.')"
+        :extra="$gettext('Stored in the comment of each managed record. Leave blank to use the ID generated for this installation. Each instance writing to the same zones needs its own ID.')"
       >
-        <AInput v-model:value="form.owner_id" placeholder="nginx-ui" />
+        <AInput v-model:value="form.owner_id" :placeholder="$gettext('Generated for this installation')" />
       </AFormItem>
       <AFormItem :extra="$gettext('Plan and show the changes without writing to Technitium. Useful for the first run.')">
         <ASpace>

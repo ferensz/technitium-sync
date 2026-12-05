@@ -188,7 +188,6 @@ print(json.dumps({
   "target_ipv6": sys.argv[3],
   "ttl": 60,
   "conflict_policy": sys.argv[5],
-  "owner_id": "e2e",
   "dry_run": sys.argv[4] == "1",
 }))' "$API_TOKEN" "$1" "${2:-}" "${DRY_RUN:-0}" "${CONFLICT_POLICY:-skip}"
 }
@@ -264,6 +263,8 @@ nui POST "/sites/$SITE/enable" >/dev/null
 eventually "www.example.test A 10.10.0.1 (managed)" has_record www.example.test A 10.10.0.1
 eventually "api.example.test A 10.10.0.1 (managed)" has_record api.example.test A 10.10.0.1
 eventually "www.example.test resolves to 10.10.0.1" resolves_to www.example.test A 10.10.0.1
+owner_id=$(nui POST "/plugins/$ID/http/sync" | json '(d["result"].get("settings") or {}).get("owner_id", "")')
+if [[ "$owner_id" == nginx-ui-?* ]]; then ok "a blank owner ID uses the installation default"; else bad "expected a generated owner ID, got '$owner_id'"; fi
 
 step "Editing server_name moves the records"
 save_site $'server {\n    listen 80;\n    server_name www.example.test shop.example.test outside.invalid;\n    return 200 "ok";\n}\n'

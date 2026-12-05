@@ -76,20 +76,50 @@ func TestTokenSentBothWays(t *testing.T) {
 }
 
 func TestClientRefusesRedirect(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/zones/list" {
-			t.Errorf("request followed redirect to %s", r.URL.Path)
-		}
-		http.Redirect(w, r, "/redirected", http.StatusTemporaryRedirect)
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("request reached the redirect destination")
+		http.NotFound(w, r)
 	}))
-	defer srv.Close()
+	defer destination.Close()
 
-	c, err := New(Options{BaseURL: srv.URL, Token: "test-token", HTTPClient: srv.Client()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.ListZones(context.Background()); err == nil || !strings.Contains(err.Error(), "HTTP 307") {
-		t.Fatalf("redirect error = %v", err)
+	for _, tt := range []struct {
+		name         string
+		status       int
+		location     string
+		wantTarget   string
+		customClient bool
+	}{
+		{"307 relative", http.StatusTemporaryRedirect, "/redirected", "/redirected", true},
+		{"308 absolute", http.StatusPermanentRedirect, destination.URL + "/redirected?omit=private#fragment", destination.URL + "/redirected", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/zones/list" {
+					t.Errorf("request followed redirect to %s", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Location", tt.location)
+				w.WriteHeader(tt.status)
+			}))
+			defer srv.Close()
+			opts := Options{BaseURL: srv.URL, Token: "test-token"}
+			if tt.customClient {
+				opts.HTTPClient = srv.Client()
+			}
+			c, err := New(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantTarget := srv.URL + tt.wantTarget
+			if !strings.HasPrefix(tt.wantTarget, "/") {
+				wantTarget = tt.wantTarget
+			}
+			_, err = c.ListZones(context.Background())
+			if err == nil || !strings.Contains(err.Error(), `redirect to "`+wantTarget+`" refused`) {
+				t.Fatalf("redirect error = %v, want refusal naming %q", err, wantTarget)
+			}
+		})
 	}
 }
 
