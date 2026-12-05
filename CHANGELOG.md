@@ -2,6 +2,12 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.4.1](https://github.com/ferensz/technitium-sync/compare/0cff050618581efd123e1f3367e8eb9b46c8699b..v0.4.1) - 2026-12-05
+#### Bug Fixes
+- secure connection checks and isolate DNS ownership - ([0cff050](https://github.com/ferensz/technitium-sync/commit/0cff050618581efd123e1f3367e8eb9b46c8699b)) - [@ferensz](https://github.com/ferensz)
+
+- - -
+
 ## [v0.4.0](https://github.com/ferensz/technitium-sync/compare/17ae073ecd666c635a1a367438d9883205798411..v0.4.0) - 2026-12-04
 #### Bug Fixes
 - (**auth**) bind saved tokens to the Technitium endpoint and TLS policy - ([fc9b136](https://github.com/ferensz/technitium-sync/commit/fc9b136a7683b0162e0c069ce7f4151454f9bfe1)) - [@ferensz](https://github.com/ferensz)
